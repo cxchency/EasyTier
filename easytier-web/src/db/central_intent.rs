@@ -1032,7 +1032,10 @@ mod tests {
                     protocols,
                 },
             ],
-        });
+        
+            groups: Vec::new(),
+            member_groups: Vec::new(),
+});
         db.save_central_network_intent(candidate).await.unwrap();
 
         db.delete_device_with_optional_block((user_id, devices[1]), false)

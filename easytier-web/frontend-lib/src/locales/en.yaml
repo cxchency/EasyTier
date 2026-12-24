@@ -620,6 +620,16 @@ web:
     ttl_24h: 1 day
     ttl_7d: 7 days
     ttl_30d: 30 days
+    ttl_90d: 90 days
+    ttl_180d: 180 days
+    ttl_365d: 365 days
+    ttl_custom: Custom
+    ttl_never: Never expires
+    ttl_never_hint: Does not expire; must be revoked or removed manually
+    ttl_custom_hint: 1 hour to 100 years
+    ttl_out_of_range: Out of range (1 hour to 100 years)
+    ttl_unit_hours: Hours
+    ttl_unit_days: Days
     credential_reusable_hint: "Unchecked means only one device may use the credential at a time"
     credential_secret_hint: "Credential secret (saved and always visible in the credential list):"
     join_command: Temporary device join command
@@ -719,6 +729,19 @@ web:
     error_target: Pick at least one target or add a custom CIDR
     error_protocol: Pick at least one protocol
     error_ports: "{protocol} rules need at least one port (or use All Ports)"
+    groups: Groups
+    groups_hint: Create groups here, write ACL rules by group, then pick groups when adding members or credentials
+    no_groups: No groups yet
+    select_groups: Select groups
+    new_group_placeholder: New group name
+    create_group: Create group
+    delete_group: Delete group
+    delete_group_confirm: Delete group {name}? ACL rules and member assignments referencing it will be removed
+    group_created: Group created
+    group_create_failed: Failed to create group
+    group_deleted: Group deleted
+    group_delete_failed: Failed to delete group
+    member_groups_hint: Groups the member belongs to; ACL rules grant access by group
   common:
     confirm: Confirm
     cancel: Cancel

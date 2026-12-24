@@ -3,14 +3,16 @@ use std::{
     net::Ipv4Addr,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use easytier::{
     common::config::{NetworkConfig, NetworkConfigExt, NetworkingMethod},
     proto::{
-        acl::{Acl, AclV1, Action, Chain, ChainType, GroupInfo, Protocol, Rule},
+        acl::{Acl, AclV1, Action, Chain, ChainType, GroupInfo, GroupIdentity, Protocol, Rule},
         api::manage::ManagedCredentialConfig,
         common::SecureModeConfig,
     },
 };
+use sha2::{Digest as _, Sha256};
 use easytier_core::{
     config::runtime::CoreInstanceRuntimeConfig, connectivity::manual::validate_manual_url,
     gateway::vpn_portal::validate_clients, instance::CoreInstanceConfig,
@@ -21,7 +23,7 @@ use uuid::Uuid;
 use super::model::{
     AclAction, AclDestination, AclPolicy, AclProtocol, AclProtocolTarget, AclSource,
     CentralNetworkIntent, CredentialGrant, NetworkCredentialIntent, NetworkMemberIntent,
-    NetworkMode, member_group_name,
+    NetworkMode, member_group_name, member_groups_for, validate_acl_group_name,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +76,8 @@ pub enum CompileError {
     UnknownAclMember(Uuid),
     #[error("ACL references an ACL group not present in any credential grant: {0}")]
     UnknownAclGroup(String),
+    #[error("invalid ACL group: {0}")]
+    InvalidAclGroup(String),
 }
 
 /// Compile a complete network intent without consulting external state.
@@ -124,7 +128,11 @@ pub fn compile(intent: &CentralNetworkIntent) -> Result<CompiledNetwork, Compile
     validate_acl(intent.acl_policy.as_ref(), &members, &credentials)?;
 
     let addresses = assign_addresses(intent.virtual_cidr.as_deref(), &members)?;
-    let acl = compile_acl(intent.acl_policy.as_ref(), &members);
+    let acl = compile_acl(
+        intent.acl_policy.as_ref(),
+        &members,
+        &intent.network_secret,
+    );
     let managed_credentials: Vec<ManagedCredentialConfig> = credentials
         .iter()
         .map(|credential| compile_managed_credential(credential))
@@ -369,10 +377,48 @@ fn validate_members(
 ) -> Result<(), CompileError> {
     let mut device_ids = HashSet::new();
     let credential_by_id = credentials_by_id(credentials);
+    let policy = intent.acl_policy.as_ref();
+    let defined_groups: HashSet<&str> = policy
+        .map(|policy| {
+            policy
+                .groups
+                .iter()
+                .map(|group| group.name.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if let Some(policy) = policy {
+        for assignment in &policy.member_groups {
+            if !members.iter().any(|member| member.id == assignment.member_id) {
+                return Err(CompileError::InvalidAclGroup(format!(
+                    "member group assignment references unknown member {}",
+                    assignment.member_id
+                )));
+            }
+            for group in &assignment.groups {
+                if !defined_groups.contains(group.as_str()) {
+                    return Err(CompileError::InvalidAclGroup(format!(
+                        "member {} references unknown group {group}",
+                        assignment.member_id
+                    )));
+                }
+            }
+        }
+    }
 
     for member in members {
         if member.device_id.trim().is_empty() || !device_ids.insert(member.device_id.as_str()) {
             return Err(CompileError::DuplicateDevice(member.device_id.clone()));
+        }
+        let assigned_groups = member_groups_for(policy, member.id);
+        for group in &assigned_groups {
+            if !defined_groups.contains(group.as_str()) {
+                return Err(CompileError::InvalidAclGroup(format!(
+                    "member {} references unknown group {group}",
+                    member.id
+                )));
+            }
         }
         let Some(credential_id) = member.credential_id.as_deref() else {
             if intent.acl_policy.is_some()
@@ -415,6 +461,14 @@ fn validate_members(
                 member_id: member.id,
                 reason: format!("grant must contain dedicated ACL group {required_group}"),
             });
+        }
+        for group in &assigned_groups {
+            if !credential.grant.acl_groups.contains(group) {
+                return Err(CompileError::InvalidMemberCredential {
+                    member_id: member.id,
+                    reason: format!("grant of temporary member must include assigned ACL group {group}"),
+                });
+            }
         }
     }
     Ok(())
@@ -560,10 +614,22 @@ fn validate_acl(
         return Ok(());
     };
     let member_ids: HashSet<_> = members.iter().map(|member| member.id).collect();
-    let granted_groups: HashSet<&str> = credentials
-        .iter()
-        .flat_map(|credential| credential.grant.acl_groups.iter().map(String::as_str))
-        .collect();
+    let mut defined_groups = HashSet::new();
+    for group in &policy.groups {
+        validate_acl_group_name(&group.name).map_err(CompileError::InvalidAclGroup)?;
+        if !defined_groups.insert(group.name.as_str()) {
+            return Err(CompileError::InvalidAclGroup(format!(
+                "duplicate ACL group: {}",
+                group.name
+            )));
+        }
+    }
+    let mut granted_groups: HashSet<&str> = defined_groups;
+    granted_groups.extend(
+        credentials
+            .iter()
+            .flat_map(|credential| credential.grant.acl_groups.iter().map(String::as_str)),
+    );
     let mut rule_ids = HashSet::new();
 
     for rule in &policy.rules {
@@ -658,6 +724,7 @@ fn validate_protocol_target(rule_id: &str, target: &AclProtocolTarget) -> Result
 fn compile_acl(
     policy: Option<&AclPolicy>,
     members: &[&NetworkMemberIntent],
+    network_secret: &str,
 ) -> HashMap<Uuid, Option<Acl>> {
     let Some(policy) = policy else {
         return members.iter().map(|member| (member.id, None)).collect();
@@ -665,10 +732,10 @@ fn compile_acl(
     // Permanent members already hold the network admin secret and trust one
     // another. Shared group proofs express policy, not isolation from admins.
     // Untrusted devices must use credential identities instead.
-    let permanent_groups: Vec<_> = members
+    let mut permanent_groups: Vec<_> = members
         .iter()
         .filter(|member| member.credential_id.is_none())
-        .map(|member| easytier::proto::acl::GroupIdentity {
+        .map(|member| GroupIdentity {
             group_name: member_group_name(member.id),
             group_secret: member
                 .acl_group_secret
@@ -676,6 +743,10 @@ fn compile_acl(
                 .expect("validated permanent ACL group secret"),
         })
         .collect();
+    permanent_groups.extend(policy.groups.iter().map(|group| GroupIdentity {
+        group_name: group.name.clone(),
+        group_secret: acl_group_secret(network_secret, &group.name),
+    }));
     let mut inbound: HashMap<Uuid, Vec<Rule>> = members
         .iter()
         .map(|member| (member.id, Vec::new()))
@@ -776,11 +847,16 @@ fn compile_acl(
                     default_action: core_action(policy.default_action) as i32,
                 },
             ];
-            let own_groups = if member.credential_id.is_none() {
+            let mut own_groups = if member.credential_id.is_none() {
                 vec![member_group_name(member.id)]
             } else {
                 Vec::new()
             };
+            if member.credential_id.is_none() {
+                own_groups.extend(member_groups_for(Some(policy), member.id));
+                own_groups.sort();
+                own_groups.dedup();
+            }
             (
                 member.id,
                 Some(Acl {
@@ -826,6 +902,15 @@ fn protocol_name(protocol: AclProtocol) -> &'static str {
         AclProtocol::Icmpv6 => "icmpv6",
         AclProtocol::Any => "any",
     }
+}
+
+fn acl_group_secret(network_secret: &str, group_name: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"easytier-acl-group-v1:");
+    hasher.update(network_secret.as_bytes());
+    hasher.update(b":");
+    hasher.update(group_name.as_bytes());
+    BASE64_STANDARD.encode(hasher.finalize())
 }
 
 #[cfg(test)]
@@ -923,7 +1008,10 @@ mod tests {
                         stateful: true,
                     }],
                 }],
-            }),
+            
+                groups: Vec::new(),
+                member_groups: Vec::new(),
+}),
         }
     }
 

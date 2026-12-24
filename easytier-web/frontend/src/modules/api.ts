@@ -105,6 +105,7 @@ export interface CentralNetworkMember {
     temporary?: boolean;
     credential_id?: string | null;
     credential_expiry_unix?: number | null;
+    acl_groups?: string[];
 }
 
 export interface GatewayInfo {
@@ -145,8 +146,9 @@ export interface NodeAclRuleStat {
 export interface NetworkCredential {
     credential_id: string;
     credential_secret: string;
-    expiry_unix: number;
+    expiry_unix: number | null;
     reusable: boolean;
+    acl_groups?: string[];
     online_peers: TemporaryPeer[];
 }
 
@@ -206,6 +208,8 @@ export interface AclPolicyRule {
 export interface AclPolicy {
     default_action: 'allow' | 'deny';
     rules: AclPolicyRule[];
+    groups?: { name: string }[];
+    member_groups?: { member_id: string, groups: string[] }[];
 }
 
 export interface AclPolicyInfo {
@@ -383,8 +387,20 @@ export class ApiClient {
         return { members: response.members, temporary_peers: response.temporary_peers ?? [] };
     }
 
-    public async add_network_members(network_id: string, device_ids: string[], temporary = false, ttl_seconds?: number): Promise<undefined> {
-        await this.client.post(`/networks/${network_id}/members`, { device_ids, temporary, ttl_seconds });
+    public async add_network_members(
+        network_id: string,
+        device_ids: string[],
+        temporary = false,
+        ttl_seconds?: number,
+        never_expires = false,
+        acl_groups: string[] = [],
+    ): Promise<undefined> {
+        await this.client.post(`/networks/${network_id}/members`, {
+            device_ids,
+            temporary,
+            ...(never_expires ? { never_expires: true } : { ttl_seconds }),
+            acl_groups,
+        });
     }
 
     public async get_network_acl_policy(network_id: string): Promise<AclPolicyInfo> {
@@ -397,7 +413,22 @@ export class ApiClient {
         return response;
     }
 
-    public async update_network_member(network_id: string, device_id: string, update: { hostname_override?: string | null, virtual_ipv4?: string | null, proxy_cidrs?: string[] }): Promise<CentralNetworkMember> {
+    public async list_acl_groups(network_id: string): Promise<string[]> {
+        const response = await this.client.get<any, { groups: string[] }>(`/networks/${network_id}/acl-groups`);
+        return response.groups;
+    }
+
+    public async create_acl_group(network_id: string, name: string): Promise<string[]> {
+        const response = await this.client.post<any, { groups: string[] }>(`/networks/${network_id}/acl-groups`, { name });
+        return response.groups;
+    }
+
+    public async delete_acl_group(network_id: string, name: string): Promise<string[]> {
+        const response = await this.client.delete<any, { groups: string[] }>(`/networks/${network_id}/acl-groups/${encodeURIComponent(name)}`);
+        return response.groups;
+    }
+
+    public async update_network_member(network_id: string, device_id: string, update: { hostname_override?: string | null, virtual_ipv4?: string | null, proxy_cidrs?: string[], acl_groups?: string[] }): Promise<CentralNetworkMember> {
         return await this.client.patch<any, CentralNetworkMember>(`/networks/${network_id}/members/${device_id}`, update);
     }
 
@@ -497,11 +528,12 @@ export class ApiClient {
         return response.credentials;
     }
 
-    public async generate_credential(network_id: string, ttl_seconds: number, reusable = true, credential_id?: string): Promise<NetworkCredential> {
+    public async generate_credential(network_id: string, ttl_seconds: number | null, reusable = true, credential_id?: string, acl_groups: string[] = []): Promise<NetworkCredential> {
         return await this.client.post<any, NetworkCredential>(`/networks/${network_id}/credentials`, {
-            ttl_seconds,
+            ...(ttl_seconds === null ? { never_expires: true } : { ttl_seconds }),
             reusable,
             credential_id,
+            acl_groups,
         });
     }
 

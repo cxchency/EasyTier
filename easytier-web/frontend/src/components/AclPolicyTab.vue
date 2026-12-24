@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { v4 as uuidv4 } from 'uuid';
-import { Button, Drawer, InputNumber, InputText, InputSwitch, Message, MultiSelect, Select, SelectButton, useToast } from 'primevue';
+import { Button, Drawer, InputNumber, InputText, InputSwitch, Message, MultiSelect, Select, SelectButton, useConfirm, useToast } from 'primevue';
 import { useI18n } from 'vue-i18n';
 import ApiClient, { type AclPolicy, type AclPolicyRule, type AclProtocolTarget, type AclSelector, type CentralNetworkMember } from '../modules/api';
 
@@ -13,6 +13,7 @@ const props = defineProps<{
 
 const { t } = useI18n();
 const toast = useToast();
+const confirm = useConfirm();
 
 // ---- policy state -------------------------------------------------------------
 
@@ -32,7 +33,11 @@ const loadPolicy = async () => {
     loadError.value = '';
     try {
         const info = await props.api.get_network_acl_policy(props.networkId);
-        policy.value = info.policy;
+        policy.value = {
+            ...info.policy,
+            groups: info.policy.groups ?? [],
+            member_groups: info.policy.member_groups ?? [],
+        };
         dirty.value = false;
     } catch (e) {
         console.error(e);
@@ -40,6 +45,47 @@ const loadPolicy = async () => {
     } finally {
         loading.value = false;
     }
+};
+
+const definedGroups = computed(() => policy.value.groups ?? []);
+const newGroupName = ref('');
+const groupBusy = ref(false);
+
+const createGroup = async () => {
+    const name = newGroupName.value.trim();
+    if (!name) return;
+    groupBusy.value = true;
+    try {
+        const groups = await props.api.create_acl_group(props.networkId, name);
+        policy.value.groups = groups.map(group => ({ name: group }));
+        newGroupName.value = '';
+        toast.add({ severity: 'success', summary: t('web.acl.group_created'), life: 2000 });
+    } catch (e: any) {
+        toast.add({ severity: 'error', summary: t('web.acl.group_create_failed'), detail: e?.response?.data?.message ?? String(e), life: 5000 });
+    } finally {
+        groupBusy.value = false;
+    }
+};
+
+const deleteGroup = (name: string) => {
+    confirm.require({
+        header: t('web.acl.delete_group'),
+        message: t('web.acl.delete_group_confirm', { name }),
+        acceptLabel: t('web.common.confirm'),
+        rejectLabel: t('web.common.cancel'),
+        accept: async () => {
+            groupBusy.value = true;
+            try {
+                await props.api.delete_acl_group(props.networkId, name);
+                await loadPolicy();
+                toast.add({ severity: 'success', summary: t('web.acl.group_deleted'), life: 2000 });
+            } catch (e: any) {
+                toast.add({ severity: 'error', summary: t('web.acl.group_delete_failed'), detail: e?.response?.data?.message ?? String(e), life: 5000 });
+            } finally {
+                groupBusy.value = false;
+            }
+        },
+    });
 };
 
 watch(() => props.networkId, () => { policy.value = { default_action: 'allow', rules: [] }; loadPolicy(); }, { immediate: true });
@@ -112,9 +158,12 @@ const sourceOptions = computed(() => [
         label: `${memberName(m.member_id)}${m.virtual_ipv4 ? ` (${m.virtual_ipv4})` : ''}`,
         value: `member:${m.member_id}`,
     })),
-    ...[...new Set(policy.value.rules.flatMap(rule => rule.sources
-        .filter(source => source.type === 'group')
-        .map(source => source.name)))].map(name => ({ label: name, value: `group:${name}` })),
+    ...[...new Set([
+        ...definedGroups.value.map(group => group.name),
+        ...policy.value.rules.flatMap(rule => rule.sources
+            .filter(source => source.type === 'group')
+            .map(source => source.name)),
+    ])].map(name => ({ label: name, value: `group:${name}` })),
 ]);
 
 const targetOptions = computed(() => {
@@ -314,6 +363,26 @@ const defaultActionOptions = [
                 <Button icon="pi pi-plus" :label="t('web.acl.add_rule')" size="small" @click="openCreateRule" />
                 <Button icon="pi pi-check" :label="t('web.acl.save')" size="small" severity="primary"
                     :loading="saving" :disabled="!dirty" @click="save" />
+            </div>
+        </div>
+
+        <div class="console-panel p-3 flex flex-col gap-2">
+            <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-sm font-medium">{{ t('web.acl.groups') }}</span>
+                <span class="text-xs muted">{{ t('web.acl.groups_hint') }}</span>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap">
+                <span v-for="group in definedGroups" :key="group.name" class="acl-chip flex items-center gap-1">
+                    {{ group.name }}
+                    <Button icon="pi pi-times" text rounded severity="secondary" size="small"
+                        :disabled="groupBusy" :aria-label="t('web.acl.delete_group')"
+                        @click="deleteGroup(group.name)" />
+                </span>
+                <span v-if="definedGroups.length === 0" class="text-xs muted">{{ t('web.acl.no_groups') }}</span>
+                <InputText v-model="newGroupName" :placeholder="t('web.acl.new_group_placeholder')" size="small"
+                    @keydown.enter.prevent="createGroup" />
+                <Button icon="pi pi-plus" :label="t('web.acl.create_group')" size="small"
+                    :loading="groupBusy" :disabled="!newGroupName.trim()" @click="createGroup" />
             </div>
         </div>
 

@@ -58,10 +58,16 @@ impl CentralNetworkIntent {
             .collect();
 
         if let Some(policy) = &mut self.acl_policy {
+            policy
+                .member_groups
+                .retain(|assignment| !removed_member_ids.contains(&assignment.member_id));
             policy.rules.retain_mut(|rule| {
                 rule.sources.retain(|source| match source {
                     AclSource::Member { member_id } => !removed_member_ids.contains(member_id),
-                    AclSource::Group { name } => !removed_groups.contains(name),
+                    AclSource::Group { name } => {
+                        policy.groups.iter().any(|group| group.name == *name)
+                            || !removed_groups.contains(name)
+                    }
                     AclSource::All => true,
                 });
                 rule.destinations.retain(|destination| match destination {
@@ -118,6 +124,16 @@ pub struct NetworkMemberIntent {
     pub acl_group_secret: Option<String>,
 }
 
+/// Sentinel `expiry_unix` stored in intent and sent to core for credentials
+/// without an expiration time. Matches `easytier-core`'s attached-peer sentinel
+/// so existing core nodes treat the credential as permanently valid without
+/// wire or database schema changes.
+pub const CREDENTIAL_NO_EXPIRY_UNIX: i64 = i64::MAX;
+
+pub fn api_expiry_unix(expiry_unix: i64) -> Option<i64> {
+    (expiry_unix != CREDENTIAL_NO_EXPIRY_UNIX).then_some(expiry_unix)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkCredentialIntent {
     pub id: String,
@@ -137,7 +153,24 @@ pub struct CredentialGrant {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AclPolicy {
     pub default_action: AclAction,
+    #[serde(default)]
     pub rules: Vec<AclRule>,
+    #[serde(default)]
+    pub groups: Vec<AclGroupIntent>,
+    #[serde(default)]
+    pub member_groups: Vec<MemberGroupAssignment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AclGroupIntent {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberGroupAssignment {
+    pub member_id: Uuid,
+    #[serde(default)]
+    pub groups: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,4 +227,29 @@ pub struct AclProtocolTarget {
 
 pub fn member_group_name(member_id: Uuid) -> String {
     format!("member:{member_id}")
+}
+
+pub fn validate_acl_group_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.trim() != name {
+        return Err("group name must not be empty or have surrounding whitespace".into());
+    }
+    if name.chars().count() > 64 {
+        return Err("group name must be at most 64 characters".into());
+    }
+    if name.chars().any(|c| c.is_control() || matches!(c, ':' | '/' | '\\' | '?' | '#' | '%')) {
+        return Err("group name must not contain ':' '/' '\\' '?' '#' or '%'".into());
+    }
+    Ok(())
+}
+
+pub fn member_groups_for(policy: Option<&AclPolicy>, member_id: Uuid) -> Vec<String> {
+    policy
+        .and_then(|policy| {
+            policy
+                .member_groups
+                .iter()
+                .find(|assignment| assignment.member_id == member_id)
+                .map(|assignment| assignment.groups.clone())
+        })
+        .unwrap_or_default()
 }

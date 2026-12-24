@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { v4 as uuidv4 } from 'uuid';
-import { Button, Column, ConfirmDialog, DataTable, Dialog, Drawer, InputSwitch, InputText, Message, ProgressSpinner, ScrollPanel, Select, SelectButton, Skeleton, Tab, TabList, TabPanel, TabPanels, Tabs, Tag, useConfirm, useToast } from 'primevue';
+import { Button, Column, ConfirmDialog, DataTable, Dialog, Drawer, InputSwitch, InputText, Message, MultiSelect, ProgressSpinner, ScrollPanel, Select, SelectButton, Skeleton, Tab, TabList, TabPanel, TabPanels, Tabs, Tag, useConfirm, useToast } from 'primevue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Config, NetworkTypes, UrlListInput, Utils } from 'easytier-frontend-lib';
 import AclPolicyTab from './AclPolicyTab.vue';
+import TtlSelector from './TtlSelector.vue';
 import ApiClient, { type CentralNetworkDetail, type CentralNetworkMember, type NetworkCredential, type NodeAclRuleStat, type NodePeerInfo, type NodeRouteInfo, type TemporaryPeer } from '../modules/api';
 import { normalizeVirtualSubnet } from '../modules/virtual-subnet';
 
@@ -42,7 +43,16 @@ const temporaryMembersHint = computed(() => {
 });
 const members = ref<CentralNetworkMember[] | undefined>(undefined);
 const temporaryPeers = ref<TemporaryPeer[]>([]);
+const aclGroupNames = ref<string[]>([]);
 const loadError = ref<string | undefined>(undefined);
+
+const loadAclGroups = async () => {
+    try {
+        aclGroupNames.value = await api?.list_acl_groups(networkId.value) ?? [];
+    } catch (e) {
+        console.error(e);
+    }
+};
 
 const activeTab = ref('members');
 
@@ -125,17 +135,15 @@ const openAddMember = async () => {
     }
     selectedDevices.value = [];
     addTemporary.value = false;
-    addTtlHours.value = 7 * 24;
+    addTtlSeconds.value = 7 * 24 * 3600;
+    addAclGroups.value = [];
+    await loadAclGroups();
     addMemberVisible.value = true;
 };
 
 const addTemporary = ref(false);
-const addTtlHours = ref(7 * 24);
-const addTtlOptions = [
-    { label: t('web.network_detail.ttl_24h'), value: 24 },
-    { label: t('web.network_detail.ttl_7d'), value: 7 * 24 },
-    { label: t('web.network_detail.ttl_30d'), value: 30 * 24 },
-];
+const addTtlSeconds = ref<number | null>(7 * 24 * 3600);
+const addAclGroups = ref<string[]>([]);
 
 const addMembers = async () => {
     const deviceIds = selectedDevices.value.map((device) => device.machine_id);
@@ -148,7 +156,9 @@ const addMembers = async () => {
             networkId.value,
             deviceIds,
             addTemporary.value,
-            addTemporary.value ? addTtlHours.value * 3600 : undefined,
+            addTemporary.value && addTtlSeconds.value !== null ? addTtlSeconds.value : undefined,
+            addTemporary.value && addTtlSeconds.value === null,
+            addAclGroups.value,
         );
         addMemberVisible.value = false;
         await loadAll();
@@ -179,6 +189,7 @@ const removeMember = (member: CentralNetworkMember) => {
 const editMemberVisible = ref(false);
 const editingMember = ref<CentralNetworkMember | undefined>(undefined);
 const editMemberForm = ref({ hostname_override: '', virtual_ipv4: '' });
+const editMemberGroups = ref<string[]>([]);
 const editProxyCidrs = ref<string[]>([]);
 const proxyCidrInput = ref('');
 const savingMember = ref(false);
@@ -236,11 +247,13 @@ const openEditMember = (member: CentralNetworkMember) => {
         virtual_ipv4: member.virtual_ipv4 ?? '',
     };
     editProxyCidrs.value = [...(member.proxy_cidrs ?? [])];
+    editMemberGroups.value = [...(member.acl_groups ?? [])];
     proxyCidrInput.value = '';
     candidateCidrs.value = undefined;
     editMemberVisible.value = true;
     loadCandidateCidrs(member);
     loadMemberConfigForm(member);
+    loadAclGroups();
 };
 
 // Suggest subnets detected on the device: each interface IPv4 expands to
@@ -291,6 +304,7 @@ const saveMember = async () => {
             hostname_override: editMemberForm.value.hostname_override.trim(),
             virtual_ipv4: editMemberForm.value.virtual_ipv4.trim(),
             proxy_cidrs: [...editProxyCidrs.value],
+            acl_groups: [...editMemberGroups.value],
         });
         editMemberVisible.value = false;
         await loadAll();
@@ -685,21 +699,15 @@ const switchTabWithCredentials = async (tab: string) => {
     }
 };
 
-const ttlOptions = [
-    { label: t('web.network_detail.ttl_1h'), value: 1 },
-    { label: t('web.network_detail.ttl_24h'), value: 24 },
-    { label: t('web.network_detail.ttl_7d'), value: 168 },
-    { label: t('web.network_detail.ttl_30d'), value: 720 },
-];
-
 const generateVisible = ref(false);
 const generating = ref(false);
-const generateForm = ref({ ttl_hours: 24, reusable: true });
+const generateForm = ref<{ ttl_seconds: number | null, reusable: boolean, acl_groups: string[] }>({ ttl_seconds: 24 * 3600, reusable: true, acl_groups: [] });
 const generatedCredential = ref<NetworkCredential | null>(null);
 
-const openGenerateCredential = () => {
-    generateForm.value = { ttl_hours: 24, reusable: true };
+const openGenerateCredential = async () => {
+    generateForm.value = { ttl_seconds: 24 * 3600, reusable: true, acl_groups: [] };
     generatedCredential.value = null;
+    await loadAclGroups();
     generateVisible.value = true;
 };
 
@@ -708,8 +716,10 @@ const generateCredential = async () => {
     try {
         const created = await api?.generate_credential(
             networkId.value,
-            generateForm.value.ttl_hours * 3600,
+            generateForm.value.ttl_seconds,
             generateForm.value.reusable,
+            undefined,
+            generateForm.value.acl_groups,
         );
         if (created) {
             generatedCredential.value = created;
@@ -991,6 +1001,8 @@ const switchTab = async (tab: string) => {
                                     <span v-if="member.temporary && member.credential_expiry_unix"
                                         class="text-xs muted">{{ t('web.network_detail.expires_at') }}
                                         {{ new Date(member.credential_expiry_unix * 1000).toLocaleDateString() }}</span>
+                                    <span v-else-if="member.temporary && member.credential_expiry_unix === null"
+                                        class="text-xs muted">{{ t('web.network_detail.ttl_never') }}</span>
                                     <Tag v-if="member.running === true" :value="t('web.network_detail.running')" severity="success" />
                                     <Tag v-else-if="member.running === false" :value="t('web.network_detail.stopped')" severity="warn" />
                                     <span v-if="member.runtime_virtual_ipv4" class="font-mono">{{ member.runtime_virtual_ipv4 }}</span>
@@ -1124,7 +1136,14 @@ const switchTab = async (tab: string) => {
                         </div>
                     </template></Column>
                     <Column :header="t('web.network_detail.credential_expiry')"><template #body="{ data }">
-                        {{ new Date(data.expiry_unix * 1000).toLocaleString() }}
+                        <span v-if="data.expiry_unix === null">{{ t('web.network_detail.ttl_never') }}</span>
+                        <span v-else>{{ new Date(data.expiry_unix * 1000).toLocaleString() }}</span>
+                    </template></Column>
+                    <Column :header="t('web.acl.groups')"><template #body="{ data }">
+                        <div v-if="data.acl_groups?.length" class="flex gap-1 flex-wrap">
+                            <Tag v-for="group in data.acl_groups" :key="group" :value="group" severity="secondary" />
+                        </div>
+                        <span v-else class="text-500">—</span>
                     </template></Column>
                     <Column :header="t('web.network_detail.credential_online_devices')"><template #body="{ data }">
                         <span v-if="!data.online_peers?.length" class="text-500">—</span>
@@ -1136,8 +1155,8 @@ const switchTab = async (tab: string) => {
                         </div>
                     </template></Column>
                     <Column :header="t('web.network_detail.credential_status')"><template #body="{ data }">
-                        <Tag :value="data.expiry_unix > Date.now() / 1000 ? t('web.network_detail.credential_active') : t('web.network_detail.credential_expired')"
-                            :severity="data.expiry_unix > Date.now() / 1000 ? 'success' : 'danger'" />
+                        <Tag :value="data.expiry_unix === null || data.expiry_unix > Date.now() / 1000 ? t('web.network_detail.credential_active') : t('web.network_detail.credential_expired')"
+                            :severity="data.expiry_unix === null || data.expiry_unix > Date.now() / 1000 ? 'success' : 'danger'" />
                     </template></Column>
                     <Column :header="t('web.network_detail.credential_reusable')"><template #body="{ data }">
                         {{ data.reusable ? t('web.common.confirm') : '—' }}
@@ -1243,10 +1262,14 @@ const switchTab = async (tab: string) => {
                         :class="{ 'text-500': !temporaryMembersEnabled }">{{ t('web.network_detail.add_temporary_member') }}</label>
                     <span class="pi pi-question-circle text-sm" v-tooltip.top="temporaryMembersHint"></span>
                 </div>
-                <div v-if="addTemporary" class="flex items-center gap-2">
-                    <label for="add-ttl" class="text-sm">{{ t('web.network_detail.credential_ttl') }}</label>
-                    <SelectButton v-model="addTtlHours" :options="addTtlOptions"
-                        optionLabel="label" optionValue="value" size="small" />
+                <div v-if="addTemporary" class="flex flex-col gap-1">
+                    <label for="add-ttl-mode" class="text-sm">{{ t('web.network_detail.credential_ttl') }}</label>
+                    <TtlSelector v-model="addTtlSeconds" idPrefix="add" />
+                </div>
+                <div v-if="aclGroupNames.length > 0" class="flex flex-col gap-1">
+                    <label for="add-member-groups" class="text-sm">{{ t('web.acl.groups') }}</label>
+                    <MultiSelect v-model="addAclGroups" :options="aclGroupNames" inputId="add-member-groups"
+                        :placeholder="t('web.acl.select_groups')" display="chip" size="small" />
                 </div>
             </div>
             <template #footer>
@@ -1277,6 +1300,13 @@ const switchTab = async (tab: string) => {
                                 <label for="edit-virtual-ipv4">{{ t('web.network_detail.static_ip') }}</label>
                                 <InputText id="edit-virtual-ipv4" v-model="editMemberForm.virtual_ipv4" placeholder="10.126.126.10" />
                                 <div class="text-xs text-500">{{ t('web.network_detail.static_ip_hint') }}</div>
+                            </div>
+                            <div class="flex flex-col gap-1">
+                                <label for="edit-member-groups">{{ t('web.acl.groups') }}</label>
+                                <MultiSelect v-model="editMemberGroups" :options="aclGroupNames" inputId="edit-member-groups"
+                                    :placeholder="t('web.acl.select_groups')" display="chip" size="small"
+                                    :emptyMessage="t('web.acl.no_groups')" />
+                                <div class="text-xs text-500">{{ t('web.acl.member_groups_hint') }}</div>
                             </div>
 
                             <div class="flex flex-col gap-2">
@@ -1344,9 +1374,13 @@ const switchTab = async (tab: string) => {
             :header="t('web.network_detail.generate_credential')" :style="{ width: '34rem' }">
             <div v-if="!generatedCredential" class="flex flex-col gap-3">
                 <div class="flex flex-col gap-1">
-                    <label for="cred-ttl">{{ t('web.network_detail.credential_ttl') }}</label>
-                    <Select id="cred-ttl" v-model="generateForm.ttl_hours" :options="ttlOptions"
-                        optionLabel="label" optionValue="value" />
+                    <label for="cred-ttl-mode">{{ t('web.network_detail.credential_ttl') }}</label>
+                    <TtlSelector v-model="generateForm.ttl_seconds" idPrefix="cred" compact />
+                </div>
+                <div v-if="aclGroupNames.length > 0" class="flex flex-col gap-1">
+                    <label for="cred-groups">{{ t('web.acl.groups') }}</label>
+                    <MultiSelect v-model="generateForm.acl_groups" :options="aclGroupNames" inputId="cred-groups"
+                        :placeholder="t('web.acl.select_groups')" display="chip" size="small" />
                 </div>
                 <div class="flex items-center gap-2">
                     <InputSwitch inputId="cred-reusable" v-model="generateForm.reusable" />

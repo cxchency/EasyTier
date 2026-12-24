@@ -63,6 +63,16 @@ struct AclPolicyInfo {
     policy: AclPolicy,
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct GroupNameJsonReq {
+    name: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct GroupsJsonResp {
+    groups: Vec<String>,
+}
+
 #[derive(Debug, serde::Serialize)]
 struct GatewayInfoJsonResp {
     enabled: bool,
@@ -255,6 +265,43 @@ impl CentralNetworkApi {
         Ok(Json(AclPolicyInfo { policy }))
     }
 
+    async fn list_acl_groups(
+        auth: AuthSession,
+        Extension(service): Service,
+        Path(network_id): Path<Uuid>,
+    ) -> Result<Json<GroupsJsonResp>, HttpHandleError> {
+        let groups = service
+            .list_acl_groups(authed_user_id(&auth).await?, network_id)
+            .await
+            .map_err(convert_error)?;
+        Ok(Json(GroupsJsonResp { groups }))
+    }
+
+    async fn create_acl_group(
+        auth: AuthSession,
+        Extension(service): Service,
+        Path(network_id): Path<Uuid>,
+        Json(request): Json<GroupNameJsonReq>,
+    ) -> Result<Json<GroupsJsonResp>, HttpHandleError> {
+        let groups = service
+            .create_acl_group(authed_user_id(&auth).await?, network_id, request.name)
+            .await
+            .map_err(convert_error)?;
+        Ok(Json(GroupsJsonResp { groups }))
+    }
+
+    async fn delete_acl_group(
+        auth: AuthSession,
+        Extension(service): Service,
+        Path((network_id, name)): Path<(Uuid, String)>,
+    ) -> Result<Json<GroupsJsonResp>, HttpHandleError> {
+        let groups = service
+            .delete_acl_group(authed_user_id(&auth).await?, network_id, &name)
+            .await
+            .map_err(convert_error)?;
+        Ok(Json(GroupsJsonResp { groups }))
+    }
+
     async fn list_credentials(
         auth: AuthSession,
         Extension(service): Service,
@@ -317,6 +364,14 @@ impl CentralNetworkApi {
             .route(
                 "/api/v1/networks/{network-id}/acl-policy",
                 get(Self::get_acl_policy).put(Self::update_acl_policy),
+            )
+            .route(
+                "/api/v1/networks/{network-id}/acl-groups",
+                get(Self::list_acl_groups).post(Self::create_acl_group),
+            )
+            .route(
+                "/api/v1/networks/{network-id}/acl-groups/{name}",
+                delete(Self::delete_acl_group),
             )
             .route(
                 "/api/v1/networks/{network-id}/members",
