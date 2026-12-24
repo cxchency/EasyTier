@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - feat/web-never-expire
+      - feat/web-console
 
 permissions:
   contents: read
