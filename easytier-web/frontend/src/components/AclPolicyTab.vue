@@ -166,6 +166,12 @@ const sourceOptions = computed(() => [
     ])].map(name => ({ label: `${t('web.acl.groups')} · ${name}`, value: `group:${name}` })),
 ]);
 
+const aclTargetCidr = (raw: string): string => {
+    const trimmed = raw.trim();
+    const arrow = trimmed.lastIndexOf('->');
+    return (arrow >= 0 ? trimmed.slice(arrow + 2) : trimmed).trim();
+};
+
 const targetOptions = computed(() => {
     const base = [
         { label: t('web.acl.all_members'), value: 'all' },
@@ -174,9 +180,27 @@ const targetOptions = computed(() => {
             value: `member:${m.member_id}`,
         })),
     ];
+    const seen = new Set(base.map(option => option.value));
+    const addSubnet = (memberId: string, rawCidr: string) => {
+        const cidr = aclTargetCidr(rawCidr);
+        if (!cidr) return;
+        const value = `subnet:${memberId}:${cidr}`;
+        if (seen.has(value)) return;
+        seen.add(value);
+        base.push({ label: `${t('web.acl.subnet')} · ${memberName(memberId)} · ${cidr}`, value });
+    };
     for (const m of props.members ?? []) {
         for (const cidr of m.proxy_cidrs ?? []) {
-            base.push({ label: `${t('web.acl.subnet')} · ${memberName(m.member_id)} · ${cidr}`, value: `subnet:${m.member_id}:${cidr}` });
+            addSubnet(m.member_id, cidr);
+        }
+    }
+    for (const rule of policy.value.rules ?? []) {
+        for (const destination of rule.destinations) {
+            if (destination.type === 'subnet') {
+                for (const cidr of destination.cidrs) {
+                    addSubnet(destination.member_id, cidr);
+                }
+            }
         }
     }
     return base;
