@@ -1375,7 +1375,7 @@ const switchTab = async (tab: string) => {
             <div v-if="!generatedCredential" class="flex flex-col gap-3">
                 <div class="flex flex-col gap-1">
                     <label for="cred-ttl-mode">{{ t('web.network_detail.credential_ttl') }}</label>
-                    <TtlSelector v-model="generateForm.ttl_seconds" idPrefix="cred" compact />
+                    <TtlSelector v-model="generateForm.ttl_seconds" idPrefix="cred" />
                 </div>
                 <div v-if="aclGroupNames.length > 0" class="flex flex-col gap-1">
                     <label for="cred-groups">{{ t('web.acl.groups') }}</label>

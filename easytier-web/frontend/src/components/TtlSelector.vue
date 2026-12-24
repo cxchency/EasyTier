@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { InputNumber, Select, SelectButton } from 'primevue';
+import { InputNumber, Select } from 'primevue';
 import { useI18n } from 'vue-i18n';
 
 // v-model is the TTL in seconds; null means never expires.
 const props = withDefaults(defineProps<{
     modelValue: number | null;
-    compact?: boolean;
     idPrefix?: string;
 }>(), {
-    compact: false,
     idPrefix: 'ttl',
 });
 
@@ -149,10 +147,8 @@ const onCustomChange = () => {
 
 <template>
     <div class="flex flex-col gap-2">
-        <Select v-if="compact" :model-value="mode" :options="selectOptions" optionLabel="label" optionValue="value"
+        <Select :model-value="mode" :options="selectOptions" optionLabel="label" optionValue="value"
             :inputId="`${idPrefix}-mode`" size="small" @update:model-value="onModeChange" />
-        <SelectButton v-else :model-value="mode" :options="modeOptions" optionLabel="label" optionValue="key"
-            :allowEmpty="false" size="small" @update:model-value="onModeChange" />
         <div v-if="mode === 'custom'" class="flex items-center gap-2 flex-wrap">
             <InputNumber :model-value="customValue" :min="1" :max="customMax" :minFractionDigits="0"
                 :maxFractionDigits="2" :inputId="`${idPrefix}-custom-value`" size="small" class="w-8rem"
