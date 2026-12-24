@@ -1176,7 +1176,13 @@ impl CentralNetworkService {
             credential_secret: credential.secret.clone(),
             expiry_unix: api_expiry_unix(credential.expiry_unix),
             reusable: credential.grant.reusable,
-            acl_groups: credential.grant.acl_groups.clone(),
+            acl_groups: credential
+                .grant
+                .acl_groups
+                .iter()
+                .filter(|group| !group.starts_with("member:"))
+                .cloned()
+                .collect(),
             online_peers: Vec::new(),
         }
     }
