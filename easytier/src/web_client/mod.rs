@@ -81,6 +81,10 @@ impl WebClient {
     pub fn is_connected(&self) -> bool {
         self.inner.is_connected()
     }
+
+    pub fn set_locally_stopped(&self, instance_id: uuid::Uuid, stopped: bool) {
+        self.inner.set_locally_stopped(instance_id, stopped);
+    }
 }
 
 #[cfg(feature = "management")]

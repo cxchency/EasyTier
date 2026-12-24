@@ -31,6 +31,9 @@ message HeartbeatRequest {
   optional bool support_dns_config_patch = 13;
   // GetConfig returns saved port-forward comments; older peers omit this bit.
   bool support_port_forward_comments = 14;
+  // Network instances the user explicitly stopped locally. Servers must not
+  // auto-start these while they remain stopped; older peers leave it empty.
+  repeated common.UUID locally_stopped_network_instances = 15;
 }
 
 message HeartbeatResponse {

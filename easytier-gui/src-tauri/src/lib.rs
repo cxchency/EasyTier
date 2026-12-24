@@ -338,6 +338,7 @@ async fn remove_network_instance(
     let instance_id = instance_id
         .parse()
         .map_err(|e: uuid::Error| e.to_string())?;
+    set_web_client_locally_stopped(instance_id, false).await;
     let client_manager = get_client_manager!()?;
     client_manager
         .stop_network(&manager::GuiHost(app), instance_id, true)
@@ -355,13 +356,29 @@ async fn update_network_config_state(
         .map_err(|e: uuid::Error| e.to_string())?;
     let client_manager = get_client_manager!()?;
     if disabled {
-        client_manager
+        set_web_client_locally_stopped(instance_id, true).await;
+        let result = client_manager
             .stop_network(&manager::GuiHost(app), instance_id, false)
-            .await
+            .await;
+        if result.is_err() {
+            set_web_client_locally_stopped(instance_id, false).await;
+        }
+        result
     } else {
-        client_manager
+        let result = client_manager
             .enable_network(&manager::GuiHost(app), instance_id)
-            .await
+            .await;
+        if result.is_ok() {
+            set_web_client_locally_stopped(instance_id, false).await;
+        }
+        result
+    }
+}
+
+async fn set_web_client_locally_stopped(instance_id: uuid::Uuid, stopped: bool) {
+    let guard = WEB_CLIENT.read().await;
+    if let Some(web_client) = guard.as_ref() {
+        web_client.set_locally_stopped(instance_id, stopped);
     }
 }
 

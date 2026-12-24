@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::{
-    Arc, Weak,
+    Arc, Mutex as StdMutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -162,6 +162,12 @@ pub(crate) trait WebClientBackend: Send + Sync + 'static {
 
     fn failed_instance_ids(&self) -> Vec<uuid::Uuid>;
 
+    fn locally_stopped_instance_ids(&self) -> Vec<uuid::Uuid> {
+        Vec::new()
+    }
+
+    fn set_instance_locally_stopped(&self, _instance_id: uuid::Uuid, _stopped: bool) {}
+
     fn instance_state_generation(&self) -> usize {
         0
     }
@@ -178,6 +184,7 @@ where
     instances: Arc<InstanceManager<F>>,
     hooks: Arc<dyn InstanceMutationHooks>,
     storage: Arc<dyn ConfigFileStorage>,
+    locally_stopped: Arc<StdMutex<HashSet<uuid::Uuid>>>,
     #[cfg(feature = "management")]
     logger: Arc<dyn LoggerControl>,
 }
@@ -213,6 +220,27 @@ where
 
     fn failed_instance_ids(&self) -> Vec<uuid::Uuid> {
         self.instances.failed_instance_ids()
+    }
+
+    fn locally_stopped_instance_ids(&self) -> Vec<uuid::Uuid> {
+        self.locally_stopped
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    fn set_instance_locally_stopped(&self, instance_id: uuid::Uuid, stopped: bool) {
+        let mut locally_stopped = self
+            .locally_stopped
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if stopped {
+            locally_stopped.insert(instance_id);
+        } else {
+            locally_stopped.remove(&instance_id);
+        }
     }
 
     fn instance_state_generation(&self) -> usize {
@@ -260,6 +288,7 @@ where
             instances,
             hooks,
             storage,
+            locally_stopped: Arc::new(StdMutex::new(HashSet::new())),
             #[cfg(feature = "management")]
             logger,
         });
@@ -308,6 +337,12 @@ impl<F> WebClient<F> {
 
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
+    }
+
+    pub fn set_locally_stopped(&self, instance_id: uuid::Uuid, stopped: bool) {
+        self._controller
+            .backend
+            .set_instance_locally_stopped(instance_id, stopped);
     }
 }
 
@@ -416,6 +451,7 @@ fn build_heartbeat_request(
     runtime_id: uuid::Uuid,
     running_network_instances: Vec<uuid::Uuid>,
     failed_network_instances: Vec<uuid::Uuid>,
+    locally_stopped_network_instances: Vec<uuid::Uuid>,
 ) -> HeartbeatRequest {
     HeartbeatRequest {
         machine_id: Some(config.machine_id.into()),
@@ -431,6 +467,10 @@ fn build_heartbeat_request(
             .map(Into::into)
             .collect(),
         failed_network_instances: failed_network_instances
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        locally_stopped_network_instances: locally_stopped_network_instances
             .into_iter()
             .map(Into::into)
             .collect(),
@@ -497,6 +537,8 @@ impl WebClientSession {
                 };
                 let observed_generation = controller.backend.instance_state_generation();
                 let failed_network_instances = controller.backend.failed_instance_ids();
+                let locally_stopped_network_instances =
+                    controller.backend.locally_stopped_instance_ids();
                 let running_network_instances = match controller.backend.instance_ids().await {
                     Ok(instance_ids) => {
                         running_instances_for_heartbeat(instance_ids, &failed_network_instances)
@@ -511,6 +553,7 @@ impl WebClientSession {
                     controller.runtime_id,
                     running_network_instances,
                     failed_network_instances,
+                    locally_stopped_network_instances,
                 );
 
                 match client
@@ -719,6 +762,7 @@ mod tests {
         let runtime_id = uuid::Uuid::new_v4();
         let registered = uuid::Uuid::new_v4();
         let failed = uuid::Uuid::new_v4();
+        let stopped = uuid::Uuid::new_v4();
         let request = build_heartbeat_request(
             &WebClientConfig {
                 token: "token".to_owned(),
@@ -731,6 +775,7 @@ mod tests {
             runtime_id,
             vec![registered],
             vec![failed],
+            vec![stopped],
         );
 
         assert_eq!(request.inst_id.map(uuid::Uuid::from), Some(runtime_id));
@@ -749,6 +794,14 @@ mod tests {
                 .map(uuid::Uuid::from)
                 .collect::<Vec<_>>(),
             vec![failed]
+        );
+        assert_eq!(
+            request
+                .locally_stopped_network_instances
+                .into_iter()
+                .map(uuid::Uuid::from)
+                .collect::<Vec<_>>(),
+            vec![stopped]
         );
         assert!(request.support_heartbeat_policy);
         assert!(request.support_manual_routes_patch);

@@ -962,8 +962,20 @@ async fn reconcile_desired_runtime_configs(
     // config that the latest heartbeat did not report as running. When
     // a managed config revision is pending, also reconcile running
     // web-owned configs before reporting that revision as applied.
+    let locally_stopped_instance_ids: HashSet<String> = round
+        .req
+        .locally_stopped_network_instances
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
     for config in &round.local_configs {
         let source = PersistedConfigSource::from_db(&config.source);
+        if locally_stopped_instance_ids.contains(&config.network_instance_id) {
+            if source == PersistedConfigSource::Web {
+                cache.runtime_configs.forget(&config.network_instance_id);
+            }
+            continue;
+        }
         let is_running = round.running_inst_ids.contains(&config.network_instance_id);
         let should_reconcile_running_web_config =
             should_reconcile_running_web_config(is_running, source, round);
