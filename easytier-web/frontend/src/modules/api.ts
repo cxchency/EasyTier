@@ -428,7 +428,7 @@ export class ApiClient {
         return response.groups;
     }
 
-    public async update_network_member(network_id: string, device_id: string, update: { hostname_override?: string | null, virtual_ipv4?: string | null, proxy_cidrs?: string[], acl_groups?: string[] }): Promise<CentralNetworkMember> {
+    public async update_network_member(network_id: string, device_id: string, update: { hostname_override?: string | null, virtual_ipv4?: string | null, proxy_cidrs?: string[], acl_groups?: string[], temporary?: boolean, ttl_seconds?: number, never_expires?: boolean }): Promise<CentralNetworkMember> {
         return await this.client.patch<any, CentralNetworkMember>(`/networks/${network_id}/members/${device_id}`, update);
     }
 

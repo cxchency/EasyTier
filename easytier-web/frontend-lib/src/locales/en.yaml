@@ -587,12 +587,12 @@ web:
     identity_ignored: Network name and secret are owned by the network settings; those edits are ignored
     reset_default: Reset to Default
     config_reset: Member reset to default compilation
-    proxy_cidr_hint: Real subnets this member routes into the mesh; click a detected subnet below to add it
+    proxy_cidr_hint: Real subnets this member routes into the mesh; click a detected subnet below to add it; supports LocalCIDR->VirtualCIDR mappings
     proxy_add_suggestion: Add {cidr}
     proxy_remove_suggestion: Remove {cidr}
     proxy_no_suggestions: No shareable local subnet detected; enter one manually
-    proxy_cidr_placeholder: e.g. 192.168.1.1 or 10.0.0.0/16, Enter to add
-    proxy_cidr_invalid: Unrecognized address; enter an IPv4 address or CIDR like 192.168.1.0/24
+    proxy_cidr_placeholder: e.g. 192.168.1.1, 10.0.0.0/16, or 192.168.1.0/24->10.10.101.0/24
+    proxy_cidr_invalid: Unrecognized address; enter an IPv4 address, CIDR, or LocalCIDR->VirtualCIDR mapping
     tab_credentials: Credentials
     credentials_hint: Credentials grant temporary devices short-lived access to this network; they expire automatically
     credentials_derp_unsupported: Networks with a DERP initial node do not support credentials; revoke existing credentials before using DERP
@@ -635,8 +635,14 @@ web:
     join_command: Temporary device join command
     temporary_devices: Temporary Devices
     temporary_devices_hint: Devices online via credentials; revoke the credential to disconnect them
-    temporary_device: Temporary device
+    temporary_device: Temporary Device
     temporary_tag: Temporary
+    permanent_tag: Permanent
+    is_temporary: Temporary?
+    temporary_member: Temporary credential member
+    ttl_current: Current expiry
+    ttl_edit_hint: Temporary members can set a TTL; changing it recalculates from save time, leaving it untouched keeps the current expiry
+    temporary_convert_hint: Temporary members join with a dedicated credential; converting to permanent revokes that credential and delivers the network config directly
     temporary_credential: Credential
     temporary_credential_unknown: unknown credential (possibly revoked)
     member_error: Error

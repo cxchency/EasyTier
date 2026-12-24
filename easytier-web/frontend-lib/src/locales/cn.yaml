@@ -587,12 +587,12 @@ web:
     identity_ignored: 网络名称与密码由网络设置统一管理，本次修改将被忽略
     reset_default: 恢复默认
     config_reset: 已恢复默认编译配置
-    proxy_cidr_hint: 该成员路由进虚拟网的真实网段；点击下方检测到的网段即可添加
+    proxy_cidr_hint: 该成员路由进虚拟网的真实网段；点击下方检测到的网段即可添加；支持用 本地CIDR->虚拟CIDR 做映射
     proxy_add_suggestion: 添加 {cidr}
     proxy_remove_suggestion: 移除 {cidr}
     proxy_no_suggestions: 未检测到可共享的本机网段，可手动输入
-    proxy_cidr_placeholder: 例如 192.168.1.1 或 10.0.0.0/16，回车添加
-    proxy_cidr_invalid: 无法识别的地址，请输入 IPv4 地址或 CIDR（如 192.168.1.0/24）
+    proxy_cidr_placeholder: 例如 192.168.1.1、10.0.0.0/16 或 192.168.1.0/24->10.10.101.0/24
+    proxy_cidr_invalid: 无法识别的地址，请输入 IPv4 地址、CIDR，或 本地CIDR->虚拟CIDR 映射
     tab_credentials: 临时凭证
     credentials_hint: 凭证用于临时设备短期接入本网络，到期自动失效
     credentials_derp_unsupported: 含 DERP 初始节点的网络不支持临时凭证，请先吊销已有凭证再使用 DERP
@@ -637,6 +637,12 @@ web:
     temporary_devices_hint: 通过凭证接入的在线设备，吊销对应凭证可将其断开
     temporary_device: 临时设备
     temporary_tag: 临时
+    permanent_tag: 永久
+    is_temporary: 是否临时
+    temporary_member: 临时凭证成员
+    ttl_current: 当前到期
+    ttl_edit_hint: 临时成员可设置 TTL；修改后按保存时刻重新计算，未修改则保持原到期时间
+    temporary_convert_hint: 临时成员使用专属凭证接入；转为永久成员会吊销其凭证并改为直接下发网络配置
     temporary_credential: 凭证
     temporary_credential_unknown: 未知凭证（可能已吊销）
     member_error: 错误

@@ -190,15 +190,42 @@ const editMemberVisible = ref(false);
 const editingMember = ref<CentralNetworkMember | undefined>(undefined);
 const editMemberForm = ref({ hostname_override: '', virtual_ipv4: '' });
 const editMemberGroups = ref<string[]>([]);
+const editMemberTemporary = ref(false);
+const editMemberTtlSeconds = ref<number | null>(7 * 24 * 3600);
+const editMemberTtlTouched = ref(false);
 const editProxyCidrs = ref<string[]>([]);
 const proxyCidrInput = ref('');
 const savingMember = ref(false);
+
+const ttlSecondsFromExpiry = (expiry: number | null | undefined): number | null => {
+    if (expiry === null) return null;
+    if (typeof expiry !== 'number') return 7 * 24 * 3600;
+    const remaining = Math.max(1, Math.floor(expiry - Date.now() / 1000));
+    const day = 24 * 3600;
+    const hour = 3600;
+    const max = 100 * 365 * day;
+    const capped = Math.min(remaining, max);
+    if (capped >= day) return Math.max(day, Math.round(capped / day) * day);
+    return Math.max(hour, Math.round(capped / hour) * hour);
+};
+
+const onEditMemberTtlChange = (value: number | null) => {
+    editMemberTtlSeconds.value = value;
+    editMemberTtlTouched.value = true;
+};
 
 // Normalize user input into a network CIDR: a bare host address expands to
 // its /24 network, and an explicit prefix gets its host bits cleared.
 const toNetworkCidr = (input: string): string | null => {
     const trimmed = input.trim();
     if (!trimmed) return null;
+    if (trimmed.includes('->')) {
+        const parts = trimmed.split('->').map(part => part.trim());
+        if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+        const local = toNetworkCidr(parts[0]);
+        const mapped = toNetworkCidr(parts[1]);
+        return local && mapped ? `${local}->${mapped}` : null;
+    }
     if (trimmed.includes('/')) {
         const [addr, prefixStr] = trimmed.split('/');
         const prefix = Number(prefixStr);
@@ -248,6 +275,9 @@ const openEditMember = (member: CentralNetworkMember) => {
     };
     editProxyCidrs.value = [...(member.proxy_cidrs ?? [])];
     editMemberGroups.value = [...(member.acl_groups ?? [])];
+    editMemberTemporary.value = member.temporary === true;
+    editMemberTtlSeconds.value = ttlSecondsFromExpiry(member.credential_expiry_unix);
+    editMemberTtlTouched.value = false;
     proxyCidrInput.value = '';
     candidateCidrs.value = undefined;
     editMemberVisible.value = true;
@@ -300,12 +330,33 @@ const saveMember = async () => {
     }
     savingMember.value = true;
     try {
-        await api?.update_network_member(networkId.value, editingMember.value.device_id, {
+        const wasTemporary = editingMember.value.temporary;
+        const nowTemporary = editMemberTemporary.value;
+        const update: {
+            hostname_override: string;
+            virtual_ipv4: string;
+            proxy_cidrs: string[];
+            acl_groups: string[];
+            temporary?: boolean;
+            ttl_seconds?: number;
+            never_expires?: boolean;
+        } = {
             hostname_override: editMemberForm.value.hostname_override.trim(),
             virtual_ipv4: editMemberForm.value.virtual_ipv4.trim(),
             proxy_cidrs: [...editProxyCidrs.value],
             acl_groups: [...editMemberGroups.value],
-        });
+        };
+        if (nowTemporary !== wasTemporary) {
+            update.temporary = nowTemporary;
+        }
+        if (nowTemporary && (!wasTemporary || editMemberTtlTouched.value)) {
+            if (editMemberTtlSeconds.value === null) {
+                update.never_expires = true;
+            } else {
+                update.ttl_seconds = editMemberTtlSeconds.value;
+            }
+        }
+        await api?.update_network_member(networkId.value, editingMember.value.device_id, update);
         editMemberVisible.value = false;
         await loadAll();
     } catch (e: any) {
@@ -955,10 +1006,15 @@ const switchTab = async (tab: string) => {
                         </Column>
                         <Column :header="t('web.device.status')" style="width: 8rem">
                             <template #body="{ data }">
-                                <Tag v-if="data.temporary" severity="warn" :value="t('web.network_detail.temporary_tag')" />
-                                <Tag v-else-if="data.running === true" severity="success" :value="t('web.network_detail.running')" />
+                                <Tag v-if="data.running === true" severity="success" :value="t('web.network_detail.running')" />
                                 <Tag v-else-if="data.running === false" severity="secondary" :value="t('web.network_detail.stopped')" />
                                 <span v-else class="muted">—</span>
+                            </template>
+                        </Column>
+                        <Column :header="t('web.network_detail.is_temporary')" style="width: 7rem">
+                            <template #body="{ data }">
+                                <Tag :severity="data.temporary ? 'warn' : 'secondary'"
+                                    :value="data.temporary ? t('web.network_detail.temporary_tag') : t('web.network_detail.permanent_tag')" />
                             </template>
                         </Column>
                         <Column :header="t('web.network_detail.member_error')">
@@ -1308,6 +1364,28 @@ const switchTab = async (tab: string) => {
                                     :placeholder="t('web.acl.select_groups')" display="chip" size="small"
                                     :emptyMessage="t('web.acl.no_groups')" />
                                 <div class="text-xs text-500">{{ t('web.acl.member_groups_hint') }}</div>
+                            </div>
+
+                            <div class="flex flex-col gap-2 rounded-md border border-200 p-3">
+                                <div class="flex items-center gap-2">
+                                    <InputSwitch inputId="edit-member-temporary" v-model="editMemberTemporary"
+                                        :disabled="!temporaryMembersEnabled && !editingMember?.temporary" />
+                                    <label for="edit-member-temporary" class="text-sm">{{ t('web.network_detail.temporary_member') }}</label>
+                                    <span class="pi pi-question-circle text-sm" v-tooltip.top="temporaryMembersHint"></span>
+                                </div>
+                                <div class="text-xs text-500">{{ t('web.network_detail.temporary_convert_hint') }}</div>
+                                <div v-if="editMemberTemporary" class="flex flex-col gap-1">
+                                    <div class="text-xs muted">
+                                        {{ t('web.network_detail.ttl_current') }}:
+                                        <template v-if="editingMember?.temporary && editingMember.credential_expiry_unix === null">{{ t('web.network_detail.ttl_never') }}</template>
+                                        <template v-else-if="editingMember?.temporary && editingMember.credential_expiry_unix">{{ new Date(editingMember.credential_expiry_unix * 1000).toLocaleString() }}</template>
+                                        <template v-else>—</template>
+                                    </div>
+                                    <label for="edit-member-ttl-mode" class="text-sm">{{ t('web.network_detail.credential_ttl') }}</label>
+                                    <TtlSelector :model-value="editMemberTtlSeconds" idPrefix="edit-member-ttl"
+                                        @update:modelValue="onEditMemberTtlChange" />
+                                    <div class="text-xs text-500">{{ t('web.network_detail.ttl_edit_hint') }}</div>
+                                </div>
                             </div>
 
                             <div class="flex flex-col gap-2">

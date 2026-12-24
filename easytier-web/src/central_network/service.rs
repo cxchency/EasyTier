@@ -121,6 +121,12 @@ pub struct UpdateMemberReq {
     pub virtual_ipv4: Option<String>,
     pub proxy_cidrs: Option<Vec<String>>,
     pub acl_groups: Option<Vec<String>>,
+    #[serde(default)]
+    pub temporary: Option<bool>,
+    #[serde(default)]
+    pub ttl_seconds: Option<u32>,
+    #[serde(default)]
+    pub never_expires: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -736,6 +742,59 @@ impl CentralNetworkService {
                 }
             }
             sync_member_credential_acl_groups(&mut intent, member_id);
+        }
+        let was_temporary = intent.members[position].credential_id.is_some();
+        let ttl_requested = request.ttl_seconds.is_some() || request.never_expires;
+        match request.temporary {
+            Some(true) if !was_temporary => {
+                convert_member_to_temporary(
+                    &mut intent,
+                    position,
+                    request.ttl_seconds,
+                    request.never_expires,
+                )?;
+            }
+            Some(true) => {
+                if ttl_requested {
+                    update_temporary_member_expiry(
+                        &mut intent,
+                        position,
+                        request.ttl_seconds,
+                        request.never_expires,
+                    )?;
+                }
+            }
+            Some(false) if was_temporary => {
+                if ttl_requested {
+                    return Err(CentralNetworkServiceError::Invalid(
+                        "TTL can only be set for a temporary member".into(),
+                    ));
+                }
+                convert_member_to_permanent(&mut intent, position);
+            }
+            Some(false) => {
+                if ttl_requested {
+                    return Err(CentralNetworkServiceError::Invalid(
+                        "TTL can only be set for a temporary member".into(),
+                    ));
+                }
+            }
+            None => {
+                if ttl_requested {
+                    if !was_temporary {
+                        return Err(CentralNetworkServiceError::Invalid(
+                            "TTL can only be set for a temporary member; set temporary=true to convert it first"
+                                .into(),
+                        ));
+                    }
+                    update_temporary_member_expiry(
+                        &mut intent,
+                        position,
+                        request.ttl_seconds,
+                        request.never_expires,
+                    )?;
+                }
+            }
         }
         ensure_permanent_group_secrets(&mut intent);
         self.persist(intent).await?;
@@ -1456,6 +1515,98 @@ fn sync_member_credential_proxy_cidrs(
         .into_iter()
         .map(|proxy| proxy.mapped_cidr.unwrap_or(proxy.cidr).to_string())
         .collect();
+    Ok(())
+}
+
+fn convert_member_to_temporary(
+    intent: &mut CentralNetworkIntent,
+    member_position: usize,
+    ttl_seconds: Option<u32>,
+    never_expires: bool,
+) -> Result<(), CentralNetworkServiceError> {
+    if !intent.secure_mode {
+        return Err(CentralNetworkServiceError::Invalid(
+            "temporary members require secure mode".into(),
+        ));
+    }
+    if intent.mode.has_derp_peer() {
+        return Err(CentralNetworkServiceError::Invalid(
+            "temporary members are not supported for DERP networks".into(),
+        ));
+    }
+    let expiry_unix = resolve_credential_expiry_unix(
+        ttl_seconds,
+        never_expires,
+        Some(TEMPORARY_MEMBER_DEFAULT_TTL_SECONDS),
+        "temporary member",
+    )?;
+    let member_id = intent.members[member_position].id;
+    let credential_id = format!("member-{member_id}");
+    if intent
+        .credentials
+        .iter()
+        .any(|credential| credential.id == credential_id)
+    {
+        return Err(CentralNetworkServiceError::Conflict(format!(
+            "credential already exists: {credential_id}"
+        )));
+    }
+    let mut acl_groups = vec![member_group_name(member_id)];
+    acl_groups.extend(member_groups_for(intent.acl_policy.as_ref(), member_id));
+    acl_groups.sort();
+    acl_groups.dedup();
+    intent.credentials.push(NetworkCredentialIntent {
+        id: credential_id.clone(),
+        secret: random_secret(),
+        expiry_unix,
+        grant: CredentialGrant {
+            acl_groups,
+            allow_relay: false,
+            allowed_proxy_cidrs: Vec::new(),
+            reusable: false,
+        },
+    });
+    intent.members[member_position].credential_id = Some(credential_id);
+    intent.members[member_position].acl_group_secret = None;
+    sync_member_credential_proxy_cidrs(intent, member_position)?;
+    Ok(())
+}
+
+fn convert_member_to_permanent(intent: &mut CentralNetworkIntent, member_position: usize) {
+    if let Some(credential_id) = intent.members[member_position].credential_id.take() {
+        intent
+            .credentials
+            .retain(|credential| credential.id != credential_id);
+    }
+    intent.members[member_position].acl_group_secret = None;
+}
+
+fn update_temporary_member_expiry(
+    intent: &mut CentralNetworkIntent,
+    member_position: usize,
+    ttl_seconds: Option<u32>,
+    never_expires: bool,
+) -> Result<(), CentralNetworkServiceError> {
+    let credential_id = intent.members[member_position]
+        .credential_id
+        .clone()
+        .ok_or_else(|| {
+            CentralNetworkServiceError::Invalid(
+                "TTL can only be set for a temporary member".into(),
+            )
+        })?;
+    let expiry_unix =
+        resolve_credential_expiry_unix(ttl_seconds, never_expires, None, "temporary member")?;
+    let credential = intent
+        .credentials
+        .iter_mut()
+        .find(|credential| credential.id == credential_id)
+        .ok_or_else(|| {
+            CentralNetworkServiceError::Database(format!(
+                "member credential not found: {credential_id}"
+            ))
+        })?;
+    credential.expiry_unix = expiry_unix;
     Ok(())
 }
 
@@ -3789,6 +3940,93 @@ mod tests {
         assert!(view.members[0].temporary);
         assert!(view.members[0].credential_id.is_some());
         assert_eq!(view.members[0].credential_expiry_unix, None);
+    }
+
+    #[tokio::test]
+    async fn member_can_toggle_temporary_and_update_ttl() {
+        let (service, user_id, _) = service().await;
+        let device_id = Uuid::new_v4();
+        register_device(&service, user_id, device_id).await;
+        let mut settings = standalone_settings();
+        settings.secure_mode = Some(true);
+        let network = service
+            .create_network(user_id, settings, None)
+            .await
+            .unwrap();
+        let network_id = Uuid::parse_str(&network.network_id).unwrap();
+
+        service
+            .add_members(
+                user_id,
+                network_id,
+                AddMembersReq {
+                    device_ids: vec![device_id.to_string()],
+                    temporary: false,
+                    ttl_seconds: None,
+                    never_expires: false,
+                    acl_groups: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let before = service.list_members(user_id, network_id).await.unwrap();
+        assert!(!before.members[0].temporary);
+        assert!(before.members[0].credential_id.is_none());
+
+        let converted = service
+            .update_member(
+                user_id,
+                network_id,
+                device_id,
+                UpdateMemberReq {
+                    temporary: Some(true),
+                    ttl_seconds: Some(3600),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(converted.temporary);
+        assert!(converted.credential_id.is_some());
+        assert!(converted.credential_expiry_unix.is_some());
+        let intent = service.load(user_id, network_id).await.unwrap();
+        assert_eq!(intent.credentials.len(), 1);
+        assert_eq!(intent.credentials[0].grant.reusable, false);
+        assert!(intent.members[0].acl_group_secret.is_none());
+
+        let forever = service
+            .update_member(
+                user_id,
+                network_id,
+                device_id,
+                UpdateMemberReq {
+                    temporary: Some(true),
+                    never_expires: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(forever.credential_expiry_unix, None);
+        let intent = service.load(user_id, network_id).await.unwrap();
+        assert_eq!(intent.credentials[0].expiry_unix, CREDENTIAL_NO_EXPIRY_UNIX);
+
+        let permanent = service
+            .update_member(
+                user_id,
+                network_id,
+                device_id,
+                UpdateMemberReq {
+                    temporary: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!permanent.temporary);
+        assert!(permanent.credential_id.is_none());
+        let intent = service.load(user_id, network_id).await.unwrap();
+        assert!(intent.credentials.is_empty());
     }
 
     #[tokio::test]
