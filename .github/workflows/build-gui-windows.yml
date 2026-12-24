@@ -1,0 +1,73 @@
+name: Build GUI Windows x86_64
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/web-console
+    paths:
+      - easytier-gui/**
+      - easytier-core/**
+      - easytier-proto/**
+      - easytier/**
+      - easytier-web/frontend-lib/**
+      - .github/workflows/build-gui-windows.yml
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-gui-windows:
+    runs-on: windows-latest
+    env:
+      NAME: easytier
+      TARGET: x86_64-pc-windows-msvc
+      OS: windows-latest
+      GUI_TARGET: x86_64-pc-windows-msvc
+      ARCH_DIR: x86_64
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set current ref as env variable
+        run: |
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> $GITHUB_ENV
+
+      - name: Prepare build environment
+        uses: ./.github/actions/prepare-build
+        with:
+          target: x86_64-pc-windows-msvc
+          gui: true
+          pnpm: true
+          pnpm-build-filter: easytier-gui...
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ""
+          shared-key: gui-release-x86_64-pc-windows-msvc
+          cache-targets: "true"
+
+      - name: Copy correct DLLs
+        run: |
+          find "./easytier/third_party/${ARCH_DIR}" -maxdepth 1 -type f \( -name "*.dll" -o -name "*.sys" \) -exec cp {} ./easytier-gui/src-tauri/ \;
+
+      - name: Build GUI
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: ./easytier-gui
+          args: --verbose --target x86_64-pc-windows-msvc
+
+      - name: Collect artifact
+        run: |
+          mkdir -p ./artifacts
+          cp ./target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe ./artifacts/
+
+      - name: Archive artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: easytier-gui-windows-x86_64
+          path: ./artifacts/*
