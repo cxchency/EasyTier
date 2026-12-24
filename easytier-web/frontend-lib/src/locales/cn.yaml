@@ -730,7 +730,7 @@ web:
     error_protocol: 请至少勾选一个协议
     error_ports: "{protocol} 规则至少需要一个端口（可点“全部端口”）"
     groups: 分组
-    groups_hint: 先在 ACL 里建分组并按分组写规则，添加成员或凭证时直接选择分组
+    groups_hint: 先建分组，再按分组写规则；成员归属在「成员」页编辑成员时选择，添加成员或凭证时也可直接选分组
     no_groups: 暂无分组
     select_groups: 选择分组
     new_group_placeholder: 新分组名称

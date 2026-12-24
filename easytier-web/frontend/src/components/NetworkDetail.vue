@@ -1270,6 +1270,7 @@ const switchTab = async (tab: string) => {
                     <label for="add-member-groups" class="text-sm">{{ t('web.acl.groups') }}</label>
                     <MultiSelect v-model="addAclGroups" :options="aclGroupNames" inputId="add-member-groups"
                         :placeholder="t('web.acl.select_groups')" display="chip" size="small" />
+                    <div class="text-xs text-500">{{ t('web.acl.member_groups_hint') }}</div>
                 </div>
             </div>
             <template #footer>

@@ -163,7 +163,7 @@ const sourceOptions = computed(() => [
         ...policy.value.rules.flatMap(rule => rule.sources
             .filter(source => source.type === 'group')
             .map(source => source.name)),
-    ])].map(name => ({ label: name, value: `group:${name}` })),
+    ])].map(name => ({ label: `${t('web.acl.groups')} · ${name}`, value: `group:${name}` })),
 ]);
 
 const targetOptions = computed(() => {
@@ -328,9 +328,18 @@ const selectorLabel = (selector: AclSelector): string => {
             const cidr = selector.cidrs?.[0] ?? '';
             return `${t('web.acl.subnet')} ${memberName(selector.member_id)} ${cidr}`.trim();
         }
-        case 'group': return selector.name;
+        case 'group': return `${t('web.acl.groups')} · ${selector.name}`;
     }
 };
+
+const groupMemberCount = (name: string): number =>
+    (policy.value.member_groups ?? []).filter(assignment => assignment.groups.includes(name)).length;
+
+const groupMemberNames = (name: string): string =>
+    (policy.value.member_groups ?? [])
+        .filter(assignment => assignment.groups.includes(name))
+        .map(assignment => memberName(assignment.member_id))
+        .join(', ');
 
 const protocolLabel = (target: AclProtocolTarget): string => {
     const proto = target.protocol.toUpperCase();
@@ -372,8 +381,9 @@ const defaultActionOptions = [
                 <span class="text-xs muted">{{ t('web.acl.groups_hint') }}</span>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
-                <span v-for="group in definedGroups" :key="group.name" class="acl-chip flex items-center gap-1">
-                    {{ group.name }}
+                <span v-for="group in definedGroups" :key="group.name" class="acl-chip flex items-center gap-1"
+                    :title="groupMemberNames(group.name)">
+                    {{ group.name }} ({{ groupMemberCount(group.name) }})
                     <Button icon="pi pi-times" text rounded severity="secondary" size="small"
                         :disabled="groupBusy" :aria-label="t('web.acl.delete_group')"
                         @click="deleteGroup(group.name)" />

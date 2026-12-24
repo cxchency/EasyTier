@@ -730,7 +730,7 @@ web:
     error_protocol: Pick at least one protocol
     error_ports: "{protocol} rules need at least one port (or use All Ports)"
     groups: Groups
-    groups_hint: Create groups here, write ACL rules by group, then pick groups when adding members or credentials
+    groups_hint: Create groups here, write ACL rules by group; set member groups when editing a member, or pick groups when adding members/credentials
     no_groups: No groups yet
     select_groups: Select groups
     new_group_placeholder: New group name
