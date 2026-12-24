@@ -3,7 +3,7 @@ use std::{net::SocketAddr, sync::Arc};
 use anyhow::Context;
 use cidr::IpCidr;
 #[cfg(feature = "management")]
-use easytier_core::management::ManagementServer;
+use easytier_core::management::{InstanceMutationHooks, ManagementServer};
 use easytier_core::{management::ReadOnlyManagementServer, socket::SocketListener, tunnel::Tunnel};
 
 #[cfg(feature = "management")]
@@ -34,8 +34,23 @@ impl ApiRpcServer<RuntimeRpcListener> {
         rpc_portal_whitelist: Option<Vec<IpCidr>>,
         instance_manager: Arc<NativeInstanceManager>,
     ) -> anyhow::Result<Self> {
+        Self::new_with_hooks(
+            rpc_portal,
+            rpc_portal_whitelist,
+            instance_manager,
+            Arc::new(DefaultHooks),
+        )
+    }
+
+    pub fn new_with_hooks(
+        rpc_portal: Option<String>,
+        rpc_portal_whitelist: Option<Vec<IpCidr>>,
+        instance_manager: Arc<NativeInstanceManager>,
+        hooks: Arc<dyn InstanceMutationHooks>,
+    ) -> anyhow::Result<Self> {
         let rpc_addr = parse_rpc_portal(rpc_portal)?;
-        let mut server = Self::from_tunnel(runtime_rpc_listener(rpc_addr), instance_manager);
+        let mut server =
+            Self::from_tunnel_with_hooks(runtime_rpc_listener(rpc_addr), instance_manager, hooks);
         server.rpc_server.set_whitelist(rpc_portal_whitelist);
 
         Ok(server)
@@ -48,10 +63,18 @@ where
     T: SocketListener<Accepted = Box<dyn Tunnel>> + 'static,
 {
     pub fn from_tunnel(tunnel: T, instance_manager: Arc<NativeInstanceManager>) -> Self {
+        Self::from_tunnel_with_hooks(tunnel, instance_manager, Arc::new(DefaultHooks))
+    }
+
+    pub fn from_tunnel_with_hooks(
+        tunnel: T,
+        instance_manager: Arc<NativeInstanceManager>,
+        hooks: Arc<dyn InstanceMutationHooks>,
+    ) -> Self {
         let rpc_server = ManagementServer::new(
             tunnel,
             instance_manager,
-            Arc::new(DefaultHooks),
+            hooks,
             Arc::new(NativeConfigFileStorage),
             Arc::new(NativeLoggerControl),
         );

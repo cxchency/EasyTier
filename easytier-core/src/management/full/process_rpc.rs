@@ -45,6 +45,13 @@ pub trait InstanceMutationHooks: Send + Sync + 'static {
         Ok(())
     }
 
+    async fn post_stop_network_instances(
+        &self,
+        _instance_ids: &[uuid::Uuid],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     async fn post_remove_network_instances(
         &self,
         _instance_ids: &[uuid::Uuid],
@@ -610,12 +617,33 @@ where
         _: BaseController,
         request: RetainNetworkInstanceRequest,
     ) -> rpc_types::error::Result<RetainNetworkInstanceResponse> {
+        let before = self.management.instances.instance_ids();
         let retained = request.inst_ids.into_iter().map(Into::into).collect();
         let management = self.management.clone();
         let result =
             tokio::spawn(async move { management.retain_network_instances(retained).await })
                 .await
                 .map_err(|error| anyhow::anyhow!("instance mutation task failed: {error}"))??;
+        let remaining = result
+            .remaining_instance_ids
+            .iter()
+            .copied()
+            .collect::<HashSet<_>>();
+        let stopped = before
+            .into_iter()
+            .filter(|id| !remaining.contains(id))
+            .collect::<Vec<_>>();
+        if let Err(error) = self
+            .management
+            .hooks
+            .post_stop_network_instances(&stopped)
+            .await
+        {
+            if self.management.hooks.manages_remote_config_instances() {
+                return Err(anyhow::anyhow!("post-stop hook failed: {error}").into());
+            }
+            tracing::warn!(%error, "post-stop hook failed");
+        }
         Ok(RetainNetworkInstanceResponse {
             remain_inst_ids: result
                 .remaining_instance_ids
@@ -682,12 +710,33 @@ where
         _: BaseController,
         request: DeleteNetworkInstanceRequest,
     ) -> rpc_types::error::Result<DeleteNetworkInstanceResponse> {
+        let before = self.management.instances.instance_ids();
         let requested = request.inst_ids.into_iter().map(Into::into).collect();
         let management = self.management.clone();
         let result =
             tokio::spawn(async move { management.delete_network_instances(requested).await })
                 .await
                 .map_err(|error| anyhow::anyhow!("instance mutation task failed: {error}"))??;
+        let remaining = result
+            .remaining_instance_ids
+            .iter()
+            .copied()
+            .collect::<HashSet<_>>();
+        let stopped = before
+            .into_iter()
+            .filter(|id| !remaining.contains(id))
+            .collect::<Vec<_>>();
+        if let Err(error) = self
+            .management
+            .hooks
+            .post_stop_network_instances(&stopped)
+            .await
+        {
+            if self.management.hooks.manages_remote_config_instances() {
+                return Err(anyhow::anyhow!("post-stop hook failed: {error}").into());
+            }
+            tracing::warn!(%error, "post-stop hook failed");
+        }
         Ok(DeleteNetworkInstanceResponse {
             remain_inst_ids: result
                 .remaining_instance_ids

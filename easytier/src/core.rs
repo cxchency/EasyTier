@@ -1343,6 +1343,46 @@ async fn run_main(
     Ok(())
 }
 
+struct DaemonWebClientHooks {
+    client: Arc<web_client::WebClient>,
+}
+
+#[async_trait::async_trait]
+impl web_client::WebClientHooks for DaemonWebClientHooks {
+    async fn pre_run_network_instance(
+        &self,
+        config: &crate::common::config::TomlConfig,
+    ) -> Result<(), String> {
+        self.client.set_locally_stopped(config.get_id(), false);
+        Ok(())
+    }
+
+    async fn post_run_network_instance(&self, instance_id: &uuid::Uuid) -> Result<(), String> {
+        self.client.set_locally_stopped(*instance_id, false);
+        Ok(())
+    }
+
+    async fn post_stop_network_instances(
+        &self,
+        instance_ids: &[uuid::Uuid],
+    ) -> Result<(), String> {
+        for id in instance_ids {
+            self.client.set_locally_stopped(*id, true);
+        }
+        Ok(())
+    }
+
+    async fn post_remove_network_instances(
+        &self,
+        instance_ids: &[uuid::Uuid],
+    ) -> Result<(), String> {
+        for id in instance_ids {
+            self.client.set_locally_stopped(*id, false);
+        }
+        Ok(())
+    }
+}
+
 async fn run_with_manager(
     mut cli: Cli,
     manager: Arc<NativeInstanceManager>,
@@ -1350,15 +1390,7 @@ async fn run_with_manager(
 ) -> anyhow::Result<()> {
     cli.network_options.expand_derp_map().await?;
 
-    let _rpc_server = ApiRpcServer::new(
-        cli.rpc_portal_options.rpc_portal,
-        cli.rpc_portal_options.rpc_portal_whitelist,
-        manager.clone(),
-    )?
-    .serve()
-    .await?;
-
-    let _web_client = if let Some(config_server_url_s) = cli.config_server.as_ref() {
+    let web_client = if let Some(config_server_url_s) = cli.config_server.as_ref() {
         let wc = web_client::run_web_client(
             config_server_url_s,
             crate::common::MachineIdOptions {
@@ -1380,10 +1412,31 @@ async fn run_with_manager(
             log::info!("Official config website: https://easytier.cn/web");
         })?;
 
-        Some(wc)
+        Some(Arc::new(wc))
     } else {
         None
     };
+
+    let _rpc_server = if let Some(client) = web_client.as_ref() {
+        ApiRpcServer::new_with_hooks(
+            cli.rpc_portal_options.rpc_portal,
+            cli.rpc_portal_options.rpc_portal_whitelist,
+            manager.clone(),
+            Arc::new(DaemonWebClientHooks {
+                client: client.clone(),
+            }),
+        )?
+    } else {
+        ApiRpcServer::new(
+            cli.rpc_portal_options.rpc_portal,
+            cli.rpc_portal_options.rpc_portal_whitelist,
+            manager.clone(),
+        )?
+    }
+    .serve()
+    .await?;
+
+    let _web_client = web_client;
 
     let _daemon_guard = if cli.daemon {
         Some(manager.register_daemon())
