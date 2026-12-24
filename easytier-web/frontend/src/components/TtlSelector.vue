@@ -113,8 +113,14 @@ const emitForMode = () => {
 
 const onModeChange = (value: string) => {
     mode.value = value;
-    if (value === 'custom' && !customValue.value) {
-        customValue.value = 1;
+    if (value === 'custom' && props.modelValue !== null) {
+        if (props.modelValue % DAY === 0) {
+            customUnit.value = 'days';
+            customValue.value = props.modelValue / DAY;
+        } else {
+            customUnit.value = 'hours';
+            customValue.value = Math.max(1, Math.round(props.modelValue / HOUR));
+        }
     }
     emitForMode();
 };
