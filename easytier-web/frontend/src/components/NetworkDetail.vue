@@ -6,6 +6,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Config, NetworkTypes, UrlListInput, Utils } from 'easytier-frontend-lib';
 import AclPolicyTab from './AclPolicyTab.vue';
+import NetworkTopology from './NetworkTopology.vue';
 import TtlSelector from './TtlSelector.vue';
 import ApiClient, { type CentralNetworkDetail, type CentralNetworkMember, type NetworkCredential, type NodeAclRuleStat, type NodePeerInfo, type NodeRouteInfo, type TemporaryPeer } from '../modules/api';
 import { normalizeVirtualSubnet } from '../modules/virtual-subnet';
@@ -967,6 +968,7 @@ const switchTab = async (tab: string) => {
         <Tabs v-if="network !== undefined" :value="activeTab" @update:value="switchTab(String($event))" lazy class="console-panel network-tabs">
             <TabList>
                 <Tab value="members">{{ t('web.network_detail.tab_members') }}</Tab>
+                <Tab value="topology">{{ t('web.network_detail.tab_topology') }}</Tab>
                 <Tab value="acl">{{ t('web.acl.tab') }}</Tab>
                 <Tab v-if="network.secure_mode" value="credentials">{{ t('web.network_detail.tab_credentials') }}</Tab>
                 <Tab value="settings">{{ t('web.network_detail.tab_settings') }}</Tab>
@@ -1170,7 +1172,12 @@ const switchTab = async (tab: string) => {
                 </div>
             </TabPanel>
 
-            <!-- credentials -->
+            <TabPanel value="topology" class="flex flex-col gap-3">
+                <NetworkTopology v-if="api" :api="api" :network-id="networkId" :members="members ?? []"
+                    :temporary-peers="temporaryPeers" />
+            </TabPanel>
+
+            <!-- acl -->
             <TabPanel value="acl" class="flex flex-col gap-3">
                 <p class="text-sm muted">{{ t('web.acl.trust_hint') }}</p>
                 <AclPolicyTab v-if="api" :api="api" :network-id="networkId" :members="members" />

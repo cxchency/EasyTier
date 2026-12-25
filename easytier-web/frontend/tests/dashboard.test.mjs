@@ -120,7 +120,10 @@ async function open(t, route = '/h', options = {}, configure = () => {}) {
         } else if (/^\/networks\/[^/]+\/credentials$/.test(path)) {
             result = { credentials: state.credentials };
         } else if (path.endsWith('/proxy-rpc')) {
-            if (payload.method_name === 'list_route') result = { routes: state.nodeRoutes };
+            if (payload.method_name === 'list_route') {
+                const machineId = path.split('/')[2];
+                result = { routes: state.nodeRoutesByMachine?.[machineId] ?? state.nodeRoutes };
+            }
             else if (payload.method_name === 'list_peer') result = { peer_infos: state.nodePeers };
             else if (payload.method_name === 'get_acl_stats') result = { acl_stats: { rules: state.nodeAclStats } };
             else if (payload.method_name === 'get_logger_config') result = state.loggerConfig;
@@ -835,6 +838,55 @@ test('node detail groups populated peers, routes, connections and ACL stats', as
     await drawer.getByRole('cell', { name: '12.5%', exact: true }).waitFor();
     await drawer.locator('details').filter({ hasText: 'ACL Stats' }).locator('summary').click();
     await drawer.getByRole('cell', { name: 'Allow build server' }).waitFor();
+});
+
+test('topology tab renders the graph and shows relayed routes for the selected node', async t => {
+    const { page } = await open(t, `/h/networks/${id(100)}`, {}, state => {
+        state.networks[0].network_id = id(100);
+        state.members.push({
+            member_id: id(102), device_id: id(2), hostname: 'Relay node', hostname_override: null,
+            virtual_ipv4: '10.110.95.3', online: true, running: true, version: '2.4.5', error_msg: null,
+            runtime_virtual_ipv4: '10.110.95.3',
+        });
+        state.nodeRoutesByMachine = {
+            [id(1)]: [
+                { peer_id: 1, hostname: 'Amsterdam gateway', ipv4_addr: { address: { addr: 175005441 }, network_length: 24 }, cost: 0, path_latency: 0, proxy_cidrs: [], version: '2.4.5', next_hop_peer_id: 0 },
+                { peer_id: 2, hostname: 'Build server', ipv4_addr: { address: { addr: 175005442 }, network_length: 24 }, cost: 2, path_latency: 15, proxy_cidrs: [], version: '2.4.5', next_hop_peer_id: 3 },
+                { peer_id: 3, hostname: 'Relay node', ipv4_addr: { address: { addr: 175005443 }, network_length: 24 }, cost: 1, path_latency: 5, proxy_cidrs: [], version: '2.4.5', next_hop_peer_id: 3 },
+            ],
+            [id(2)]: [
+                { peer_id: 3, hostname: 'Relay node', ipv4_addr: { address: { addr: 175005443 }, network_length: 24 }, cost: 0, path_latency: 0, proxy_cidrs: [], version: '2.4.5', next_hop_peer_id: 0 },
+                { peer_id: 2, hostname: 'Build server', ipv4_addr: { address: { addr: 175005442 }, network_length: 24 }, cost: 1, path_latency: 10, proxy_cidrs: [], version: '2.4.5', next_hop_peer_id: 2 },
+                { peer_id: 1, hostname: 'Amsterdam gateway', ipv4_addr: { address: { addr: 175005441 }, network_length: 24 }, cost: 1, path_latency: 5, proxy_cidrs: [], version: '2.4.5', next_hop_peer_id: 1 },
+            ],
+        };
+        state.nodePeers = [{ peer_id: 3, conns: [
+            { conn_id: 'conn-1', tunnel: { tunnel_type: 'tcp' }, stats: { latency_us: 5000, rx_bytes: 1024, tx_bytes: 2048 } },
+        ] }];
+    });
+    await page.getByRole('tab', { name: 'Topology', exact: true }).click();
+    await page.locator('.topology-canvas canvas[data-id="layer2-node"]').waitFor();
+    await page.locator('.topology-canvas').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1500);
+    const position = await page.evaluate(() => {
+        const element = document.querySelector('.topology-canvas');
+        const cy = element?._cyreg?.cy;
+        const node = cy?.nodes().filter(item => item.data('hostname') === 'Amsterdam gateway')[0];
+        if (!element || !node) return null;
+        const rendered = node.renderedPosition();
+        const rect = element.getBoundingClientRect();
+        return { x: rect.left + rendered.x, y: rect.top + rendered.y };
+    });
+    assert.ok(position, 'topology node should be rendered');
+    await page.mouse.click(position.x, position.y);
+    await page.getByText('Routes from Amsterdam gateway', { exact: true }).waitFor();
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/topology-selected.png`, animations: 'disabled' });
+    await page.getByText('via Relay node', { exact: true }).waitFor();
+    await page.getByText('Build server', { exact: true }).waitFor();
+    await page.getByText('Relay node', { exact: true }).first().waitFor();
+    assert.equal(await page.getByText('Incomplete path', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+    await page.getByText('Routes from Amsterdam gateway', { exact: true }).waitFor({ state: 'detached' });
 });
 
 test('empty and failed lists recover without presenting an empty result as success', async t => {

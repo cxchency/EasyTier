@@ -555,6 +555,23 @@ web:
 
   network_detail:
     tab_members: 成员设备
+    tab_topology: 拓扑
+    topology_hint: 点击节点查看它到其他节点的实际路线；实线为直连，虚线为中转
+    topology_loading: 正在加载拓扑…
+    topology_empty: 暂无在线节点
+    topology_error: 拓扑数据加载失败
+    topology_reset: 取消选中
+    topology_online: 在线
+    topology_offline: 离线
+    topology_temporary: 临时
+    topology_physical: 物理直连
+    topology_route: 路由中转
+    topology_p2p: p2p
+    topology_relay: 中转
+    topology_via: 经 {node}
+    topology_incomplete: 路径不完整
+    topology_routes_for: '{node} 的路线'
+    topology_no_routes: 该节点没有可显示的路由数据
     mesh_name: 网络标识（自动生成，设备加入时使用）
     tab_settings: 网络设置
     tab_status: 运行状态

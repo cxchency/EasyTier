@@ -555,6 +555,23 @@ web:
 
   network_detail:
     tab_members: Members
+    tab_topology: Topology
+    topology_hint: Click a node to see its actual routes to other nodes; solid lines are direct, dashed lines are relayed
+    topology_loading: Loading topology…
+    topology_empty: No online nodes
+    topology_error: Failed to load topology data
+    topology_reset: Clear selection
+    topology_online: Online
+    topology_offline: Offline
+    topology_temporary: Temporary
+    topology_physical: Direct connection
+    topology_route: Relayed route
+    topology_p2p: p2p
+    topology_relay: Relay
+    topology_via: via {node}
+    topology_incomplete: Incomplete path
+    topology_routes_for: Routes from {node}
+    topology_no_routes: No route data for this node
     mesh_name: Mesh name (auto-generated, used when joining devices)
     tab_settings: Settings
     tab_status: Status
