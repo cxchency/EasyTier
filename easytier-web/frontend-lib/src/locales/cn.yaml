@@ -643,6 +643,9 @@ web:
     ttl_current: 当前到期
     ttl_edit_hint: 临时成员可设置 TTL；修改后按保存时刻重新计算，未修改则保持原到期时间
     temporary_convert_hint: 临时成员使用专属凭证接入；转为永久成员会吊销其凭证并改为直接下发网络配置
+    allow_relay: 允许中继
+    allow_relay_hint: 仅临时成员凭证可开启；开启后该凭证节点可作为其他节点的中继转发流量
+    credential_allow_relay: 允许中继
     temporary_credential: 凭证
     temporary_credential_unknown: 未知凭证（可能已吊销）
     member_error: 错误

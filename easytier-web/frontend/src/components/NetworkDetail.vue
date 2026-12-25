@@ -136,6 +136,7 @@ const openAddMember = async () => {
     selectedDevices.value = [];
     addTemporary.value = false;
     addTtlSeconds.value = 7 * 24 * 3600;
+    addAllowRelay.value = false;
     addAclGroups.value = [];
     await loadAclGroups();
     addMemberVisible.value = true;
@@ -143,6 +144,7 @@ const openAddMember = async () => {
 
 const addTemporary = ref(false);
 const addTtlSeconds = ref<number | null>(7 * 24 * 3600);
+const addAllowRelay = ref(false);
 const addAclGroups = ref<string[]>([]);
 
 const addMembers = async () => {
@@ -159,6 +161,7 @@ const addMembers = async () => {
             addTemporary.value && addTtlSeconds.value !== null ? addTtlSeconds.value : undefined,
             addTemporary.value && addTtlSeconds.value === null,
             addAclGroups.value,
+            addAllowRelay.value,
         );
         addMemberVisible.value = false;
         await loadAll();
@@ -193,6 +196,7 @@ const editMemberGroups = ref<string[]>([]);
 const editMemberTemporary = ref(false);
 const editMemberTtlSeconds = ref<number | null>(7 * 24 * 3600);
 const editMemberTtlTouched = ref(false);
+const editMemberAllowRelay = ref(false);
 const editProxyCidrs = ref<string[]>([]);
 const proxyCidrInput = ref('');
 const savingMember = ref(false);
@@ -278,6 +282,7 @@ const openEditMember = (member: CentralNetworkMember) => {
     editMemberTemporary.value = member.temporary === true;
     editMemberTtlSeconds.value = ttlSecondsFromExpiry(member.credential_expiry_unix);
     editMemberTtlTouched.value = false;
+    editMemberAllowRelay.value = member.temporary === true && member.allow_relay === true;
     proxyCidrInput.value = '';
     candidateCidrs.value = undefined;
     editMemberVisible.value = true;
@@ -340,6 +345,7 @@ const saveMember = async () => {
             temporary?: boolean;
             ttl_seconds?: number;
             never_expires?: boolean;
+            allow_relay?: boolean;
         } = {
             hostname_override: editMemberForm.value.hostname_override.trim(),
             virtual_ipv4: editMemberForm.value.virtual_ipv4.trim(),
@@ -355,6 +361,9 @@ const saveMember = async () => {
             } else {
                 update.ttl_seconds = editMemberTtlSeconds.value;
             }
+        }
+        if (nowTemporary) {
+            update.allow_relay = editMemberAllowRelay.value;
         }
         await api?.update_network_member(networkId.value, editingMember.value.device_id, update);
         editMemberVisible.value = false;
@@ -752,11 +761,11 @@ const switchTabWithCredentials = async (tab: string) => {
 
 const generateVisible = ref(false);
 const generating = ref(false);
-const generateForm = ref<{ ttl_seconds: number | null, reusable: boolean, acl_groups: string[] }>({ ttl_seconds: 24 * 3600, reusable: true, acl_groups: [] });
+const generateForm = ref<{ ttl_seconds: number | null, reusable: boolean, allow_relay: boolean, acl_groups: string[] }>({ ttl_seconds: 24 * 3600, reusable: true, allow_relay: false, acl_groups: [] });
 const generatedCredential = ref<NetworkCredential | null>(null);
 
 const openGenerateCredential = async () => {
-    generateForm.value = { ttl_seconds: 24 * 3600, reusable: true, acl_groups: [] };
+    generateForm.value = { ttl_seconds: 24 * 3600, reusable: true, allow_relay: false, acl_groups: [] };
     generatedCredential.value = null;
     await loadAclGroups();
     generateVisible.value = true;
@@ -771,6 +780,7 @@ const generateCredential = async () => {
             generateForm.value.reusable,
             undefined,
             generateForm.value.acl_groups,
+            generateForm.value.allow_relay,
         );
         if (created) {
             generatedCredential.value = created;
@@ -1217,6 +1227,10 @@ const switchTab = async (tab: string) => {
                     <Column :header="t('web.network_detail.credential_reusable')"><template #body="{ data }">
                         {{ data.reusable ? t('web.common.confirm') : '—' }}
                     </template></Column>
+                    <Column :header="t('web.network_detail.credential_allow_relay')"><template #body="{ data }">
+                        <Tag :value="data.allow_relay ? t('web.common.enable') : t('web.common.disable')"
+                            :severity="data.allow_relay ? 'warn' : 'secondary'" />
+                    </template></Column>
                     <Column :header="t('web.console.manage')"><template #body="{ data }">
                         <div class="flex items-center gap-1">
                             <Button v-if="!hasDerpPeer" :label="t('web.network_detail.credential_show_command')" text size="small" severity="secondary"
@@ -1322,6 +1336,14 @@ const switchTab = async (tab: string) => {
                     <label for="add-ttl-mode" class="text-sm">{{ t('web.network_detail.credential_ttl') }}</label>
                     <TtlSelector v-model="addTtlSeconds" idPrefix="add" />
                 </div>
+                <div v-if="addTemporary" class="flex flex-col gap-1">
+                    <div class="flex items-center gap-2">
+                        <InputSwitch inputId="add-allow-relay" v-model="addAllowRelay" />
+                        <label for="add-allow-relay" class="text-sm">{{ t('web.network_detail.allow_relay') }}</label>
+                        <span class="pi pi-question-circle text-sm" v-tooltip.top="t('web.network_detail.allow_relay_hint')"></span>
+                    </div>
+                    <div class="text-xs text-500">{{ t('web.network_detail.allow_relay_hint') }}</div>
+                </div>
                 <div v-if="aclGroupNames.length > 0" class="flex flex-col gap-1">
                     <label for="add-member-groups" class="text-sm">{{ t('web.acl.groups') }}</label>
                     <MultiSelect v-model="addAclGroups" :options="aclGroupNames" inputId="add-member-groups"
@@ -1385,6 +1407,12 @@ const switchTab = async (tab: string) => {
                                     <TtlSelector :model-value="editMemberTtlSeconds" idPrefix="edit-member-ttl"
                                         @update:modelValue="onEditMemberTtlChange" />
                                     <div class="text-xs text-500">{{ t('web.network_detail.ttl_edit_hint') }}</div>
+                                    <div class="flex items-center gap-2 mt-1">
+                                        <InputSwitch inputId="edit-member-allow-relay" v-model="editMemberAllowRelay" />
+                                        <label for="edit-member-allow-relay" class="text-sm">{{ t('web.network_detail.allow_relay') }}</label>
+                                        <span class="pi pi-question-circle text-sm" v-tooltip.top="t('web.network_detail.allow_relay_hint')"></span>
+                                    </div>
+                                    <div class="text-xs text-500">{{ t('web.network_detail.allow_relay_hint') }}</div>
                                 </div>
                             </div>
 
@@ -1466,6 +1494,12 @@ const switchTab = async (tab: string) => {
                     <label for="cred-reusable" class="text-sm">{{ t('web.network_detail.credential_reusable') }}</label>
                 </div>
                 <div class="text-xs text-500">{{ t('web.network_detail.credential_reusable_hint') }}</div>
+                <div class="flex items-center gap-2">
+                    <InputSwitch inputId="cred-allow-relay" v-model="generateForm.allow_relay" />
+                    <label for="cred-allow-relay" class="text-sm">{{ t('web.network_detail.allow_relay') }}</label>
+                    <span class="pi pi-question-circle text-sm" v-tooltip.top="t('web.network_detail.allow_relay_hint')"></span>
+                </div>
+                <div class="text-xs text-500">{{ t('web.network_detail.allow_relay_hint') }}</div>
             </div>
             <div v-else class="flex flex-col gap-3">
                 <div class="text-sm">{{ t('web.network_detail.credential_secret_hint') }}</div>

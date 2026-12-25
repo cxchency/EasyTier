@@ -643,6 +643,9 @@ web:
     ttl_current: Current expiry
     ttl_edit_hint: Temporary members can set a TTL; changing it recalculates from save time, leaving it untouched keeps the current expiry
     temporary_convert_hint: Temporary members join with a dedicated credential; converting to permanent revokes that credential and delivers the network config directly
+    allow_relay: Allow relay
+    allow_relay_hint: Only temporary member credentials can enable this; the credential node may then relay traffic for other nodes
+    credential_allow_relay: Allow relay
     temporary_credential: Credential
     temporary_credential_unknown: unknown credential (possibly revoked)
     member_error: Error

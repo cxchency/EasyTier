@@ -112,6 +112,8 @@ pub struct AddMembersReq {
     #[serde(default)]
     pub never_expires: bool,
     #[serde(default)]
+    pub allow_relay: bool,
+    #[serde(default)]
     pub acl_groups: Vec<String>,
 }
 
@@ -127,6 +129,8 @@ pub struct UpdateMemberReq {
     pub ttl_seconds: Option<u32>,
     #[serde(default)]
     pub never_expires: bool,
+    #[serde(default)]
+    pub allow_relay: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -138,6 +142,8 @@ pub struct GenerateCredentialReq {
     pub credential_id: Option<String>,
     #[serde(default = "default_true")]
     pub reusable: bool,
+    #[serde(default)]
+    pub allow_relay: bool,
     #[serde(default)]
     pub acl_groups: Vec<String>,
 }
@@ -200,6 +206,7 @@ pub struct MemberInfo {
     pub temporary: bool,
     pub credential_id: Option<String>,
     pub credential_expiry_unix: Option<i64>,
+    pub allow_relay: bool,
     pub acl_groups: Vec<String>,
 }
 
@@ -215,6 +222,7 @@ pub struct NetworkCredentialInfo {
     pub credential_secret: String,
     pub expiry_unix: Option<i64>,
     pub reusable: bool,
+    pub allow_relay: bool,
     pub acl_groups: Vec<String>,
     pub online_peers: Vec<TemporaryPeerInfo>,
 }
@@ -653,7 +661,7 @@ impl CentralNetworkService {
                     expiry_unix: temporary_expiry_unix.expect("checked above"),
                     grant: CredentialGrant {
                         acl_groups,
-                        allow_relay: false,
+                        allow_relay: request.allow_relay,
                         allowed_proxy_cidrs: Vec::new(),
                         reusable: false,
                     },
@@ -752,6 +760,7 @@ impl CentralNetworkService {
                     position,
                     request.ttl_seconds,
                     request.never_expires,
+                    request.allow_relay.unwrap_or(false),
                 )?;
             }
             Some(true) => {
@@ -794,6 +803,17 @@ impl CentralNetworkService {
                         request.never_expires,
                     )?;
                 }
+            }
+        }
+        if let Some(allow_relay) = request.allow_relay {
+            if intent.members[position].credential_id.is_none() {
+                if allow_relay {
+                    return Err(CentralNetworkServiceError::Invalid(
+                        "allow_relay can only be set for a temporary member".into(),
+                    ));
+                }
+            } else {
+                update_temporary_member_allow_relay(&mut intent, position, allow_relay)?;
             }
         }
         ensure_permanent_group_secrets(&mut intent);
@@ -1018,7 +1038,7 @@ impl CentralNetworkService {
             expiry_unix,
             grant: CredentialGrant {
                 acl_groups: credential_groups,
-                allow_relay: false,
+                allow_relay: request.allow_relay,
                 allowed_proxy_cidrs: Vec::new(),
                 reusable: request.reusable,
             },
@@ -1176,13 +1196,16 @@ impl CentralNetworkService {
                 Err(error) => error_msg = Some(error.to_string()),
             }
         }
-        let credential_expiry_unix = member.credential_id.as_deref().and_then(|credential_id| {
+        let credential = member.credential_id.as_deref().and_then(|credential_id| {
             intent
                 .credentials
                 .iter()
                 .find(|credential| credential.id == credential_id)
-                .and_then(|credential| api_expiry_unix(credential.expiry_unix))
         });
+        let credential_expiry_unix = credential.and_then(|credential| api_expiry_unix(credential.expiry_unix));
+        let allow_relay = credential
+            .map(|credential| credential.grant.allow_relay)
+            .unwrap_or(true);
         Ok(MemberInfo {
             member_id: member.id.to_string(),
             device_id: member.device_id.clone(),
@@ -1210,6 +1233,7 @@ impl CentralNetworkService {
             temporary: member.credential_id.is_some(),
             credential_id: member.credential_id.clone(),
             credential_expiry_unix,
+            allow_relay,
             acl_groups: member_groups_for(intent.acl_policy.as_ref(), member.id),
         })
     }
@@ -1235,6 +1259,7 @@ impl CentralNetworkService {
             credential_secret: credential.secret.clone(),
             expiry_unix: api_expiry_unix(credential.expiry_unix),
             reusable: credential.grant.reusable,
+            allow_relay: credential.grant.allow_relay,
             acl_groups: credential
                 .grant
                 .acl_groups
@@ -1523,6 +1548,7 @@ fn convert_member_to_temporary(
     member_position: usize,
     ttl_seconds: Option<u32>,
     never_expires: bool,
+    allow_relay: bool,
 ) -> Result<(), CentralNetworkServiceError> {
     if !intent.secure_mode {
         return Err(CentralNetworkServiceError::Invalid(
@@ -1561,7 +1587,7 @@ fn convert_member_to_temporary(
         expiry_unix,
         grant: CredentialGrant {
             acl_groups,
-            allow_relay: false,
+            allow_relay,
             allowed_proxy_cidrs: Vec::new(),
             reusable: false,
         },
@@ -1607,6 +1633,32 @@ fn update_temporary_member_expiry(
             ))
         })?;
     credential.expiry_unix = expiry_unix;
+    Ok(())
+}
+
+fn update_temporary_member_allow_relay(
+    intent: &mut CentralNetworkIntent,
+    member_position: usize,
+    allow_relay: bool,
+) -> Result<(), CentralNetworkServiceError> {
+    let credential_id = intent.members[member_position]
+        .credential_id
+        .clone()
+        .ok_or_else(|| {
+            CentralNetworkServiceError::Invalid(
+                "allow_relay can only be set for a temporary member".into(),
+            )
+        })?;
+    let credential = intent
+        .credentials
+        .iter_mut()
+        .find(|credential| credential.id == credential_id)
+        .ok_or_else(|| {
+            CentralNetworkServiceError::Database(format!(
+                "member credential not found: {credential_id}"
+            ))
+        })?;
+    credential.grant.allow_relay = allow_relay;
     Ok(())
 }
 
@@ -2116,6 +2168,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -2217,6 +2271,8 @@ mod tests {
                         ttl_seconds: None,
                         never_expires: false,
                     
+                        allow_relay: false,
+                    
                         acl_groups: Vec::new(),
 },
                 )
@@ -2284,6 +2340,8 @@ mod tests {
                     temporary: false,
                     ttl_seconds: None,
                     never_expires: false,
+                
+                    allow_relay: false,
                 
                     acl_groups: Vec::new(),
 },
@@ -2467,6 +2525,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -2525,6 +2585,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -2561,6 +2623,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -2584,6 +2648,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -2606,6 +2672,8 @@ mod tests {
                     temporary: false,
                     ttl_seconds: None,
                     never_expires: false,
+                
+                    allow_relay: false,
                 
                     acl_groups: Vec::new(),
 },
@@ -2709,6 +2777,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -2807,6 +2877,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -2829,6 +2901,8 @@ mod tests {
                     temporary: true,
                     ttl_seconds: Some(300),
                     never_expires: false,
+                
+                    allow_relay: false,
                 
                     acl_groups: Vec::new(),
 },
@@ -2902,6 +2976,7 @@ mod tests {
                         ttl_seconds: Some(300),
                     
                         never_expires: false,
+                        allow_relay: false,
                         acl_groups: Vec::new(),
 },
                 )
@@ -2952,6 +3027,7 @@ mod tests {
                         reusable: true,
                     
                         never_expires: false,
+                        allow_relay: false,
                         acl_groups: Vec::new(),
 },
                 )
@@ -2987,6 +3063,7 @@ mod tests {
                     reusable: true,
                 
                     never_expires: false,
+                    allow_relay: false,
                     acl_groups: Vec::new(),
 },
             )
@@ -3052,6 +3129,8 @@ mod tests {
                     temporary: true,
                     ttl_seconds: Some(300),
                     never_expires: false,
+                
+                    allow_relay: false,
                 
                     acl_groups: Vec::new(),
 },
@@ -3148,6 +3227,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -3234,6 +3315,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -3280,6 +3363,8 @@ mod tests {
                         ttl_seconds: None,
                         never_expires: false,
                     
+                        allow_relay: false,
+                    
                         acl_groups: Vec::new(),
 },
                 )
@@ -3323,6 +3408,8 @@ mod tests {
                             ttl_seconds: None,
                             never_expires: false,
                         
+                            allow_relay: false,
+                        
                             acl_groups: Vec::new(),
 },
                     )
@@ -3341,6 +3428,8 @@ mod tests {
                             temporary: false,
                             ttl_seconds: None,
                             never_expires: false,
+                        
+                            allow_relay: false,
                         
                             acl_groups: Vec::new(),
 },
@@ -3379,6 +3468,8 @@ mod tests {
                     temporary: true,
                     ttl_seconds: None,
                     never_expires: false,
+                
+                    allow_relay: false,
                 
                     acl_groups: Vec::new(),
 },
@@ -3597,6 +3688,8 @@ mod tests {
                         ttl_seconds: None,
                         never_expires: false,
                     
+                        allow_relay: false,
+                    
                         acl_groups: Vec::new(),
 },
                 )
@@ -3729,6 +3822,8 @@ mod tests {
                         ttl_seconds: None,
                         never_expires: false,
                     
+                        allow_relay: false,
+                    
                         acl_groups: Vec::new(),
 },
                 )
@@ -3799,6 +3894,8 @@ mod tests {
                     ttl_seconds: None,
                     never_expires: false,
                 
+                    allow_relay: false,
+                
                     acl_groups: Vec::new(),
 },
             )
@@ -3814,6 +3911,8 @@ mod tests {
                     never_expires: true,
                     credential_id: Some("forever-cred".to_owned()),
                     reusable: true,
+                
+                    allow_relay: false,
                 
                     acl_groups: Vec::new(),
 },
@@ -3848,6 +3947,8 @@ mod tests {
                 credential_id: None,
                 reusable: true,
             
+                allow_relay: false,
+            
                 acl_groups: Vec::new(),
 },
             GenerateCredentialReq {
@@ -3855,6 +3956,8 @@ mod tests {
                 never_expires: false,
                 credential_id: None,
                 reusable: true,
+            
+                allow_relay: false,
             
                 acl_groups: Vec::new(),
 },
@@ -3864,6 +3967,8 @@ mod tests {
                 credential_id: None,
                 reusable: true,
             
+                allow_relay: false,
+            
                 acl_groups: Vec::new(),
 },
             GenerateCredentialReq {
@@ -3871,6 +3976,8 @@ mod tests {
                 never_expires: false,
                 credential_id: None,
                 reusable: true,
+            
+                allow_relay: false,
             
                 acl_groups: Vec::new(),
 },
@@ -3908,6 +4015,8 @@ mod tests {
                         ttl_seconds: Some(3600),
                         never_expires: true,
                     
+                        allow_relay: false,
+                    
                         acl_groups: Vec::new(),
 },
                 )
@@ -3924,6 +4033,8 @@ mod tests {
                     temporary: true,
                     ttl_seconds: None,
                     never_expires: true,
+                
+                    allow_relay: false,
                 
                     acl_groups: Vec::new(),
 },
@@ -3964,6 +4075,7 @@ mod tests {
                     temporary: false,
                     ttl_seconds: None,
                     never_expires: false,
+                    allow_relay: false,
                     acl_groups: Vec::new(),
                 },
             )
@@ -4030,6 +4142,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn temporary_member_allow_relay_can_be_set_and_cleared() {
+        let (service, user_id, _) = service().await;
+        let device_id = Uuid::new_v4();
+        register_device(&service, user_id, device_id).await;
+        let mut settings = standalone_settings();
+        settings.secure_mode = Some(true);
+        let network = service
+            .create_network(user_id, settings, None)
+            .await
+            .unwrap();
+        let network_id = Uuid::parse_str(&network.network_id).unwrap();
+
+        service
+            .add_members(
+                user_id,
+                network_id,
+                AddMembersReq {
+                    device_ids: vec![device_id.to_string()],
+                    temporary: true,
+                    ttl_seconds: None,
+                    never_expires: true,
+                    allow_relay: true,
+                    acl_groups: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let view = service.list_members(user_id, network_id).await.unwrap();
+        assert!(view.members[0].temporary);
+        assert!(view.members[0].allow_relay);
+        let intent = service.load(user_id, network_id).await.unwrap();
+        assert_eq!(intent.credentials.len(), 1);
+        assert!(intent.credentials[0].grant.allow_relay);
+        assert_eq!(intent.credentials[0].expiry_unix, CREDENTIAL_NO_EXPIRY_UNIX);
+
+        let credential_info = service
+            .list_credentials(user_id, network_id)
+            .await
+            .unwrap();
+        assert_eq!(credential_info.len(), 1);
+        assert!(credential_info[0].allow_relay);
+
+        let disabled = service
+            .update_member(
+                user_id,
+                network_id,
+                device_id,
+                UpdateMemberReq {
+                    allow_relay: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(disabled.temporary);
+        assert!(!disabled.allow_relay);
+        let intent = service.load(user_id, network_id).await.unwrap();
+        assert!(!intent.credentials[0].grant.allow_relay);
+
+        let enabled = service
+            .update_member(
+                user_id,
+                network_id,
+                device_id,
+                UpdateMemberReq {
+                    allow_relay: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(enabled.allow_relay);
+        let intent = service.load(user_id, network_id).await.unwrap();
+        assert!(intent.credentials[0].grant.allow_relay);
+    }
+
+    #[tokio::test]
     async fn acl_groups_assign_members_and_cleanup_on_delete() {
         use crate::central_network::model::{
             AclAction, AclDestination, AclProtocol, AclProtocolTarget, AclRule,
@@ -4076,6 +4265,7 @@ mod tests {
                         temporary: true,
                         ttl_seconds: None,
                         never_expires: false,
+                        allow_relay: false,
                         acl_groups: vec!["missing".to_owned()],
                     },
                 )
@@ -4092,6 +4282,7 @@ mod tests {
                     temporary: true,
                     ttl_seconds: None,
                     never_expires: false,
+                    allow_relay: false,
                     acl_groups: vec!["web".to_owned()],
                 },
             )

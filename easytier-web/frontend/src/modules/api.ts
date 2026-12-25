@@ -105,6 +105,7 @@ export interface CentralNetworkMember {
     temporary?: boolean;
     credential_id?: string | null;
     credential_expiry_unix?: number | null;
+    allow_relay?: boolean;
     acl_groups?: string[];
 }
 
@@ -148,6 +149,7 @@ export interface NetworkCredential {
     credential_secret: string;
     expiry_unix: number | null;
     reusable: boolean;
+    allow_relay?: boolean;
     acl_groups?: string[];
     online_peers: TemporaryPeer[];
 }
@@ -394,12 +396,14 @@ export class ApiClient {
         ttl_seconds?: number,
         never_expires = false,
         acl_groups: string[] = [],
+        allow_relay = false,
     ): Promise<undefined> {
         await this.client.post(`/networks/${network_id}/members`, {
             device_ids,
             temporary,
             ...(never_expires ? { never_expires: true } : { ttl_seconds }),
             acl_groups,
+            allow_relay: temporary && allow_relay,
         });
     }
 
@@ -428,7 +432,7 @@ export class ApiClient {
         return response.groups;
     }
 
-    public async update_network_member(network_id: string, device_id: string, update: { hostname_override?: string | null, virtual_ipv4?: string | null, proxy_cidrs?: string[], acl_groups?: string[], temporary?: boolean, ttl_seconds?: number, never_expires?: boolean }): Promise<CentralNetworkMember> {
+    public async update_network_member(network_id: string, device_id: string, update: { hostname_override?: string | null, virtual_ipv4?: string | null, proxy_cidrs?: string[], acl_groups?: string[], temporary?: boolean, ttl_seconds?: number, never_expires?: boolean, allow_relay?: boolean }): Promise<CentralNetworkMember> {
         return await this.client.patch<any, CentralNetworkMember>(`/networks/${network_id}/members/${device_id}`, update);
     }
 
@@ -528,12 +532,13 @@ export class ApiClient {
         return response.credentials;
     }
 
-    public async generate_credential(network_id: string, ttl_seconds: number | null, reusable = true, credential_id?: string, acl_groups: string[] = []): Promise<NetworkCredential> {
+    public async generate_credential(network_id: string, ttl_seconds: number | null, reusable = true, credential_id?: string, acl_groups: string[] = [], allow_relay = false): Promise<NetworkCredential> {
         return await this.client.post<any, NetworkCredential>(`/networks/${network_id}/credentials`, {
             ...(ttl_seconds === null ? { never_expires: true } : { ttl_seconds }),
             reusable,
             credential_id,
             acl_groups,
+            allow_relay,
         });
     }
 
