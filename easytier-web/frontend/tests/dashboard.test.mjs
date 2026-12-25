@@ -865,17 +865,21 @@ test('topology tab renders the graph and shows relayed routes for the selected n
         ] }];
     });
     await page.getByRole('tab', { name: 'Topology', exact: true }).click();
-    await page.locator('.topology-canvas canvas[data-id="layer2-node"]').waitFor();
+    await page.locator('.topology-canvas canvas').first().waitFor();
     await page.locator('.topology-canvas').scrollIntoViewIfNeeded();
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(2000);
     const position = await page.evaluate(() => {
         const element = document.querySelector('.topology-canvas');
-        const cy = element?._cyreg?.cy;
-        const node = cy?.nodes().filter(item => item.data('hostname') === 'Amsterdam gateway')[0];
-        if (!element || !node) return null;
-        const rendered = node.renderedPosition();
+        const network = element?.__visNetwork;
+        if (!element || !network) return null;
+        const ids = network.body.data.nodes.getIds();
+        const nodeId = ids.find(id => network.body.data.nodes.get(id).hostname === 'Amsterdam gateway');
+        if (!nodeId) return null;
+        const canvasPosition = network.getPositions([nodeId])[nodeId];
+        if (!canvasPosition) return null;
+        const domPosition = network.canvasToDOM(canvasPosition);
         const rect = element.getBoundingClientRect();
-        return { x: rect.left + rendered.x, y: rect.top + rendered.y };
+        return { x: rect.left + domPosition.x, y: rect.top + domPosition.y };
     });
     assert.ok(position, 'topology node should be rendered');
     await page.mouse.click(position.x, position.y);

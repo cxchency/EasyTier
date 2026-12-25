@@ -1,13 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import cytoscape, { type Core, type ElementDefinition } from 'cytoscape';
-import dagre from 'cytoscape-dagre';
+import { DataSet, Network } from 'vis-network/standalone';
 import { Button, Message, ProgressSpinner, Tag } from 'primevue';
 import { useI18n } from 'vue-i18n';
 import type ApiClient from '../modules/api';
 import type { CentralNetworkMember, NodePeerInfo, NodeRouteInfo, TemporaryPeer } from '../modules/api';
-
-cytoscape.use(dagre);
 
 const props = defineProps<{
     api: ApiClient;
@@ -62,9 +59,12 @@ const activeNodeId = ref<string | null>(null);
 const loading = ref(true);
 const error = ref<string | undefined>(undefined);
 
-let cy: Core | null = null;
+let network: Network | null = null;
+let nodesDS: DataSet<any> | null = null;
+let edgesDS: DataSet<any> | null = null;
 let pollTimer: number | undefined;
 let resizeObserver: ResizeObserver | undefined;
+let themeObserver: MutationObserver | undefined;
 let inFlight = false;
 
 const activeNode = computed(() => graphNodes.value.find(node => node.id === activeNodeId.value));
@@ -77,6 +77,7 @@ const ipv4ToString = (addr?: NodeRouteInfo['ipv4_addr'] | null) => {
 };
 
 const formatLatency = (latencyMs?: number) => latencyMs == null ? '—' : `${Math.round(latencyMs)} ms`;
+const isDarkMode = () => document.documentElement.classList.contains('app-dark');
 
 const memberName = (member: CentralNetworkMember) =>
     member.hostname_override || member.hostname || member.alias || member.device_id;
@@ -348,115 +349,90 @@ const buildGraph = () => {
     return { nodes: [...nodeMap.values()], edges, activeId, activeRoutes };
 };
 
-const isDarkMode = () => document.documentElement.classList.contains('app-dark');
-
-const buildGraphStyle = (dark: boolean): any[] => {
+const buildNetworkOptions = (dark: boolean) => {
     const textColor = dark ? '#e2e8f0' : '#0f172a';
-    const edgeTextColor = dark ? '#cbd5e1' : '#334155';
-    const labelBackground = dark ? '#0f172a' : '#ffffff';
-    const nodeBorder = dark ? '#0f172a' : '#ffffff';
-    const green = dark ? '#22c55e' : '#16a34a';
-    const orange = dark ? '#f59e0b' : '#d97706';
-
-    return [
-        {
-            selector: 'node',
-            style: {
-                'background-color': '#64748b',
-                'label': 'data(label)',
-                'color': textColor,
-                'font-size': 11,
-                'text-valign': 'bottom',
-                'text-halign': 'center',
-                'text-margin-y': 6,
-                'text-wrap': 'wrap',
-                'text-max-width': '160px',
-                'width': 30,
-                'height': 30,
-                'border-width': 2,
-                'border-color': nodeBorder,
-                'overlay-opacity': 0,
+    const edgeText = dark ? '#cbd5e1' : '#334155';
+    const labelBg = dark ? '#0f172a' : '#ffffff';
+    return {
+        autoResize: true,
+        layout: { improvedLayout: true, randomSeed: 42 },
+        physics: {
+            enabled: true,
+            solver: 'forceAtlas2Based',
+            forceAtlas2Based: {
+                gravitationalConstant: -85,
+                centralGravity: 0.01,
+                springLength: 175,
+                springConstant: 0.08,
+                damping: 0.45,
+                avoidOverlap: 0.8,
             },
+            maxVelocity: 35,
+            minVelocity: 0.3,
+            timestep: 0.45,
+            stabilization: { enabled: true, iterations: 350, updateInterval: 25, fit: true },
         },
-        { selector: 'node.online', style: { 'background-color': green } },
-        { selector: 'node.offline', style: { 'background-color': '#475569', 'border-color': '#64748b', 'opacity': 0.7 } },
-        { selector: 'node.temporary', style: { 'border-color': orange, 'border-width': 3 } },
-        { selector: 'node.relay', style: { 'shape': 'round-rectangle' } },
-        { selector: 'node.active', style: { 'border-color': textColor, 'border-width': 4, 'width': 38, 'height': 38, 'z-index': 10 } },
-        { selector: 'node.dimmed', style: { 'opacity': 0.35 } },
-        {
-            selector: 'edge',
-            style: {
-                'width': 2,
-                'line-color': green,
-                'target-arrow-color': green,
-                'curve-style': 'straight',
-                'label': 'data(label)',
-                'font-size': 10,
-                'color': edgeTextColor,
-                'text-background-color': labelBackground,
-                'text-background-opacity': 0.92,
-                'text-background-padding': '3px',
-                'text-wrap': 'wrap',
-                'text-max-width': '180px',
-                'text-rotation': 'autorotate',
-                'overlay-opacity': 0,
-            },
+        interaction: {
+            hover: true,
+            dragNodes: true,
+            dragView: true,
+            zoomView: true,
+            hoverConnectedEdges: true,
+            tooltipDelay: 200,
+            multiselect: false,
         },
-        { selector: 'edge.physical', style: { 'line-color': green, 'target-arrow-shape': 'none', 'width': 2 } },
-        {
-            selector: 'edge.route',
-            style: {
-                'line-color': orange,
-                'target-arrow-color': orange,
-                'line-style': 'dashed',
-                'target-arrow-shape': 'triangle',
-                'width': 2.5,
-                'curve-style': 'unbundled-bezier',
-                'control-point-distances': 36,
-                'control-point-weights': 0.5,
-            },
+        nodes: {
+            shape: 'dot',
+            font: { color: textColor, size: 12, face: 'system-ui' },
+            borderWidth: 2,
+            borderWidthSelected: 3,
+            chosen: true,
         },
-        { selector: 'edge.route.direct', style: { 'line-color': green, 'target-arrow-color': green, 'line-style': 'solid' } },
-        { selector: 'edge.dimmed', style: { 'opacity': 0.15 } },
-        { selector: 'edge.hidden', style: { 'display': 'none' } },
-    ];
+        edges: {
+            smooth: { enabled: true, type: 'continuous', roundness: 0.12 },
+            font: { color: edgeText, size: 10, align: 'middle', background: labelBg },
+            arrows: { to: { enabled: false }, from: { enabled: false } },
+            selectionWidth: 0,
+        },
+    };
 };
 
-let themeObserver: MutationObserver | undefined;
-
-const initCytoscape = () => {
-    if (!container.value || cy) return;
-    cy = cytoscape({
-        container: container.value,
-        elements: [],
-        style: buildGraphStyle(isDarkMode()),
-        layout: { name: 'preset' },
-        wheelSensitivity: 0.2,
-        minZoom: 0.3,
-        maxZoom: 2.5,
+const initNetwork = () => {
+    if (!container.value || network) return;
+    nodesDS = new DataSet([]);
+    edgesDS = new DataSet([]);
+    network = new Network(container.value, { nodes: nodesDS, edges: edgesDS }, buildNetworkOptions(isDarkMode()) as any);
+    (container.value as any).__visNetwork = network;
+    network.on('click', (params: any) => {
+        if (params?.nodes?.length) {
+            const id = String(params.nodes[0]);
+            activeNodeId.value = activeNodeId.value === id ? null : id;
+        } else {
+            activeNodeId.value = null;
+        }
     });
-    cy.on('tap', 'node', (event) => {
-        const id = event.target.id();
-        activeNodeId.value = activeNodeId.value === id ? null : id;
+    network.on('stabilizationIterationsDone', () => {
+        network?.fit({ animation: false });
     });
-    cy.on('tap', (event) => {
-        if (event.target === cy) activeNodeId.value = null;
+    network.on('afterDrawing', () => {
+        // vis-network draws into its own canvas; nothing else to sync here.
     });
     themeObserver = new MutationObserver(() => {
-        cy?.style(buildGraphStyle(isDarkMode()) as any);
+        network?.setOptions(buildNetworkOptions(isDarkMode()) as any);
+        renderGraph();
     });
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 };
 
 const renderGraph = () => {
     const built = buildGraph();
+    const dark = isDarkMode();
     graphNodes.value = built.nodes;
     routeSummaries.value = built.activeRoutes;
     if (activeNodeId.value && !built.nodes.some(node => node.id === activeNodeId.value)) {
         activeNodeId.value = null;
     }
-    if (!cy) return;
+    if (!network || !nodesDS || !edgesDS) return;
 
     const activePathNodeIds = new Set<string>();
     if (built.activeId) {
@@ -466,78 +442,92 @@ const renderGraph = () => {
         }
     }
 
-    const elements: ElementDefinition[] = [];
-    for (const node of built.nodes) {
-        const classes = [node.online ? 'online' : 'offline'];
-        if (node.temporary) classes.push('temporary');
-        if (node.allowRelay) classes.push('relay');
-        if (node.id === built.activeId) classes.push('active');
-        if (built.activeId && !activePathNodeIds.has(node.id)) classes.push('dimmed');
-        elements.push({
-            data: {
-                id: node.id,
-                label: `${node.hostname}${node.ipv4 ? `\n${node.ipv4}` : ''}`,
-                hostname: node.hostname,
-                ipv4: node.ipv4,
-                online: node.online,
-                temporary: node.temporary,
-                allowRelay: node.allowRelay,
-                version: node.version,
-            },
-            classes: classes.join(' '),
-        });
-    }
-    for (const edge of built.edges) {
-        const classes: string[] = [edge.kind];
-        if (edge.kind === 'route' && edge.data.direct) classes.push('direct');
-        if (built.activeId && edge.kind === 'physical') classes.push('hidden');
-        elements.push({
-            data: {
-                id: edge.id,
-                source: edge.source,
-                target: edge.target,
-                label: edge.label,
-                ...edge.data,
-            },
-            classes: classes.join(' '),
-        });
-    }
+    const textColor = dark ? '#e2e8f0' : '#0f172a';
+    const mutedText = dark ? '#64748b' : '#94a3b8';
+    const green = dark ? '#22c55e' : '#16a34a';
+    const orange = dark ? '#f59e0b' : '#d97706';
+    const nodeBorder = dark ? '#0f172a' : '#ffffff';
+    const edgeText = dark ? '#cbd5e1' : '#334155';
+    const labelBg = dark ? '#0f172a' : '#ffffff';
 
-    const existingNodeIds = cy.nodes().map(node => node.id()).sort();
-    const newNodeIds = built.nodes.map(node => node.id).sort();
-    const sameNodes = existingNodeIds.length === newNodeIds.length
-        && existingNodeIds.every((id, index) => id === newNodeIds[index]);
-    const positions = new Map<string, { x: number; y: number }>();
-    if (sameNodes) {
-        cy.nodes().forEach(node => {
-            positions.set(node.id(), { ...node.position() });
-        });
-    }
-
-    cy.batch(() => {
-        cy!.elements().remove();
-        cy!.add(elements);
+    const nodeItems = built.nodes.map(node => {
+        const isActive = node.id === built.activeId;
+        const dimmed = !!built.activeId && !activePathNodeIds.has(node.id);
+        const background = node.online ? green : '#64748b';
+        const border = node.temporary ? orange : isActive ? textColor : nodeBorder;
+        const label = `${node.hostname}${node.ipv4 ? `\n${node.ipv4}` : ''}`;
+        return {
+            id: node.id,
+            label,
+            title: `${node.hostname}${node.ipv4 ? ` (${node.ipv4})` : ''}${node.temporary ? ' · temporary' : ''}`,
+            hostname: node.hostname,
+            shape: 'dot',
+            size: isActive ? 20 : node.allowRelay ? 16 : 15,
+            color: {
+                background,
+                border,
+                highlight: { background, border },
+                hover: { background, border },
+            },
+            borderWidth: node.temporary || isActive ? 3 : 2,
+            font: {
+                color: dimmed ? mutedText : textColor,
+                size: isActive ? 13 : 12,
+                face: 'system-ui',
+            },
+            opacity: dimmed ? 0.35 : 1,
+        };
     });
 
-    if (sameNodes && positions.size > 0) {
-        cy.nodes().forEach(node => {
-            const position = positions.get(node.id());
-            if (position) node.position(position);
-        });
-    } else {
-        cy.layout({
-            name: 'dagre',
-            rankDir: 'LR',
-            nodeSep: 50,
-            rankSep: 90,
-            padding: 30,
-            animate: false,
-        } as any).run();
-        cy.fit(undefined, 30);
-        if (cy.zoom() > 1.8) {
-            cy.zoom(1.8);
-            cy.center();
-        }
+    const edgeItems = built.edges.map(edge => {
+        const isRoute = edge.kind === 'route';
+        const direct = isRoute && edge.data.direct;
+        const hidden = !!built.activeId && !isRoute;
+        const color = isRoute ? (direct ? green : orange) : green;
+        const curveHash = [...edge.id].reduce((sum, character) => sum + character.charCodeAt(0), 0);
+        const routeRoundness = 0.12 + (curveHash % 5) * 0.06;
+        return {
+            id: edge.id,
+            from: edge.source,
+            to: edge.target,
+            label: edge.label,
+            hidden,
+            color: { color, highlight: color, hover: color },
+            width: isRoute ? 2.5 : 2,
+            dashes: isRoute && !direct ? [8, 6] : false,
+            arrows: isRoute
+                ? { to: { enabled: true, scaleFactor: 0.7, type: 'arrow' } }
+                : { to: { enabled: false }, from: { enabled: false } },
+            smooth: isRoute
+                ? { enabled: true, type: 'curvedCW', roundness: routeRoundness }
+                : { enabled: true, type: 'continuous', roundness: 0.1 },
+            font: { color: edgeText, size: 10, align: 'middle', background: labelBg },
+        };
+    });
+
+    const existingNodeIds = new Set<string>(nodesDS.getIds().map(String));
+    const incomingNodeIds = new Set(nodeItems.map(node => node.id));
+    for (const id of existingNodeIds) {
+        if (!incomingNodeIds.has(id)) nodesDS.remove(id);
+    }
+    const newNodeItems = nodeItems.filter(node => !existingNodeIds.has(node.id));
+    const updatedNodeItems = nodeItems.filter(node => existingNodeIds.has(node.id));
+    if (newNodeItems.length) nodesDS.add(newNodeItems);
+    if (updatedNodeItems.length) nodesDS.update(updatedNodeItems);
+
+    const existingEdgeIds = new Set<string>(edgesDS.getIds().map(String));
+    const incomingEdgeIds = new Set(edgeItems.map(edge => edge.id));
+    for (const id of existingEdgeIds) {
+        if (!incomingEdgeIds.has(id)) edgesDS.remove(id);
+    }
+    const newEdgeItems = edgeItems.filter(edge => !existingEdgeIds.has(edge.id));
+    const updatedEdgeItems = edgeItems.filter(edge => existingEdgeIds.has(edge.id));
+    if (newEdgeItems.length) edgesDS.add(newEdgeItems);
+    if (updatedEdgeItems.length) edgesDS.update(updatedEdgeItems);
+
+    if (newNodeItems.length > 0) {
+        network.startSimulation();
+        network.fit({ animation: { duration: 300, easingFunction: 'easeInOutQuad' } });
     }
 };
 
@@ -585,14 +575,14 @@ watch(() => props.members?.length, () => {
 });
 
 onMounted(() => {
-    initCytoscape();
+    initNetwork();
     loadTopology();
     pollTimer = window.setInterval(() => {
         if (!document.hidden) loadTopology();
     }, 5000);
     document.addEventListener('visibilitychange', handleVisibility);
     if (container.value) {
-        resizeObserver = new ResizeObserver(() => cy?.resize());
+        resizeObserver = new ResizeObserver(() => network?.redraw());
         resizeObserver.observe(container.value);
     }
 });
@@ -602,8 +592,11 @@ onUnmounted(() => {
     document.removeEventListener('visibilitychange', handleVisibility);
     resizeObserver?.disconnect();
     themeObserver?.disconnect();
-    cy?.destroy();
-    cy = null;
+    if (container.value) delete (container.value as any).__visNetwork;
+    network?.destroy();
+    network = null;
+    nodesDS = null;
+    edgesDS = null;
 });
 </script>
 
